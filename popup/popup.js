@@ -234,6 +234,7 @@ function disableAddButtons() {
 // writes only the new fit score to that one candidate row.
 let existingCandidate = null;   // { key, applicant_id, candidate_name, score }
 let existingCheckSeq = 0;       // discards replies for a JD/profile we've left
+let existingCheckedKey = '';    // key already looked up (or in flight) — skips repeats
 
 // Identity the lookup result belongs to — '' when no lookup applies (no JD,
 // not LinkedIn, nothing to match on). Email is a query hint, not part of it,
@@ -250,9 +251,14 @@ function currentExisting() {
   return k && existingCandidate?.key === k ? existingCandidate : null;
 }
 
-function checkExisting() {
+// Runs alongside scoring (from requestScore), not after it, so the button is
+// ready by the time the score renders. A repeat call for the same JD/profile
+// is a no-op unless `force` (e.g. the lookup failed and is being retried).
+function checkExisting(force = false) {
   const key = existingKey();
   if (!key) return;
+  if (!force && key === existingCheckedKey) return;
+  existingCheckedKey = key;
   const seq = ++existingCheckSeq;
   const payload = {
     job_id: selectedJd,
@@ -262,7 +268,7 @@ function checkExisting() {
   chrome.runtime.sendMessage({ type: 'CHECK_CANDIDATE', payload }, (res) => {
     void chrome.runtime.lastError;               // no reply → treat as "not found"
     if (seq !== existingCheckSeq || key !== existingKey()) return;
-    if (!res?.ok) return;                        // lookup failed — keep the Add flow
+    if (!res?.ok) { existingCheckedKey = ''; return; } // lookup failed — keep Add, allow a retry
     existingCandidate = res.exists
       ? { key, applicant_id: res.applicant_id, candidate_name: res.candidate_name, score: res.score }
       : null;
@@ -634,7 +640,7 @@ async function getTargetTab() {
 // per-profile identity used to dedupe rescans (full-URL comparison loops because
 // the LinkedIn extraction visits /details/skills and /overlay/contact-info
 // sub-routes, which fire tabs.onUpdated and must not count as a new profile).
-const LINKEDIN_SCRIPTS = ['content_scripts/linkedin.js', 'content_scripts/linkedin_recruiter.js'];
+const LINKEDIN_SCRIPTS = ['content_scripts/debug.js', 'content_scripts/linkedin.js', 'content_scripts/linkedin_recruiter.js'];
 
 function siteFor(url) {
   // Recruiter Lite: /talent/.../profile/<id> (full page or slide-in drawer).
@@ -644,7 +650,7 @@ function siteFor(url) {
   const li = (url || '').match(/linkedin\.com\/in\/([^\/?#]+)/i);
   if (li) return { source: 'LinkedIn', script: LINKEDIN_SCRIPTS, slug: li[1].toLowerCase() };
   const dc = (url || '').match(/dice\.com\/employers\/talent-search\/profile\/([0-9a-f-]+)/i);
-  if (dc) return { source: 'Dice', script: 'content_scripts/dice.js', slug: dc[1].toLowerCase() };
+  if (dc) return { source: 'Dice', script: ['content_scripts/debug.js', 'content_scripts/dice.js'], slug: dc[1].toLowerCase() };
   return null;
 }
 
@@ -669,6 +675,7 @@ function clearJdAndResume() {
 }
 
 function startScan(tabId, scriptFile, force = false) {
+  existingCheckedKey = '';   // fresh scan (incl. Refresh) re-asks SCOUT
   candidate = null;
   currentScore = null;
   profilePending = true;
@@ -1340,6 +1347,8 @@ function requestScore(jdId) {
   if (scoreBreakdown) scoreBreakdown.innerHTML = '';
   if (skillLists) skillLists.innerHTML = '';
   showStatus(modelReady ? 'Matching profile to JD…' : 'Loading AI model (first time only)…', 'loading');
+  // Ask SCOUT "already on this job?" in parallel with scoring, not after it.
+  checkExisting();
 
   // Prefer a manually-attached résumé; otherwise fall back to the résumé text
   // scraped from the profile (Dice profiles embed the candidate's résumé).
@@ -1738,6 +1747,7 @@ function submitCandidate(overrideNote = '') {
       addBtn.title = '';
       overrideBtn.style.display = 'none';   // the add already happened
       resumeUpload.style.display = 'none';
+      existingCheckedKey = '';              // now on the job — a re-score must look it up again
       if (res.jazzhr_url) {
         jazzhrBtn.href = res.jazzhr_url;
         jazzhrBtn.style.display = 'flex';

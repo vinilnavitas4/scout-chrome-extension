@@ -223,7 +223,7 @@ function extractAbout() {
         const clone = box.cloneNode(true);
         clone.querySelector('[data-testid="expandable-text-button"], button')?.remove();
         const text = (clone.textContent || '').trim();
-        if (text) { console.log('[SCOUT] About via edit-link:', text.substring(0, 60)); return text; }
+        if (text) { scoutLog('[SCOUT] About via edit-link:', text.length, 'chars'); return text; }
       }
       n = n.parentElement;
     }
@@ -239,7 +239,7 @@ async function fetchAbout() {
     const html = await res.text();
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const text = extractAboutFromDoc(doc);
-    if (text) { console.log('[SCOUT] fetchAbout hit:', text.substring(0, 60)); return text; }
+    if (text) { scoutLog('[SCOUT] fetchAbout hit:', text.length, 'chars'); return text; }
 
     // JSON-LD fallback
     for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
@@ -250,7 +250,7 @@ async function fetchAbout() {
       } catch (_) { }
     }
   } catch (e) {
-    console.log('[SCOUT] fetchAbout error:', e.message);
+    scoutLog('[SCOUT] fetchAbout error:', e.message);
   }
   return '';
 }
@@ -334,7 +334,7 @@ async function sweepForMissing(pending, maxMs = 20000) {
     }
   }
   for (const label of Object.keys(pending)) if (!result[label]) result[label] = [];
-  console.log(`[SCOUT] sweepForMissing: ${Object.keys(pending).map(l => `${l}=${result[l].length}`).join(' ')}` +
+  scoutLog(`[SCOUT] sweepForMissing: ${Object.keys(pending).map(l => `${l}=${result[l].length}`).join(' ')}` +
     ` after ${Date.now() - start}ms${todo.size ? ` (absent: ${[...todo].join(', ')})` : ''}`);
   return result;
 }
@@ -490,8 +490,8 @@ function calcExperienceYears(experience) {
   const fullTime = all.filter(isFullTimeRole);
   const skipped = all.filter(e => !isFullTimeRole(e));
   if (skipped.length) {
-    console.log(`[SCOUT] experience_years: skipped ${skipped.length} non-full-time role(s): ` +
-      skipped.map(e => `${e.title} (${e.employmentType || 'no employment tag'})`).join(', '));
+    scoutLog(`[SCOUT] experience_years: skipped ${skipped.length} non-full-time role(s): ` +
+      skipped.map(e => e.employmentType || 'no employment tag').join(', '));
   }
   if (all.length && !fullTime.length) return 0;   // e.g. internships only
   experience = fullTime;
@@ -585,7 +585,7 @@ async function expandSeeMore(root = document) {
     }
     await new Promise(r => setTimeout(r, 300));
   }
-  if (clicked) console.log(`[SCOUT] expandSeeMore: clicked ${clicked} toggles`);
+  if (clicked) scoutLog(`[SCOUT] expandSeeMore: clicked ${clicked} toggles`);
   return clicked;
 }
 
@@ -737,12 +737,12 @@ function extractProfile() {
   }
 
   if (harvestSkillSection(addSkill)) {
-    console.log(`[SCOUT] Skills section found, extracted ${skills.length} from main page`);
+    scoutLog(`[SCOUT] Skills section found, extracted ${skills.length} from main page`);
   } else {
     // Expected at the bottom of a scroll pass: LinkedIn virtualizes the section
     // out once it is far off-screen. scrollAndExtract merges the skills it
     // captured mid-scroll and warns only if the merged list is still empty.
-    console.log('[SCOUT] Skills section not in DOM at read time (may be virtualized out)');
+    scoutLog('[SCOUT] Skills section not in DOM at read time (may be virtualized out)');
   }
 
   // Skills — Source 2: Experience skill-association links
@@ -767,7 +767,7 @@ function extractProfile() {
 
   const experience_years = calcExperienceYears(experience);
   const about = extractAbout();
-  console.log('[SCOUT] about result:', about ? about.substring(0, 80) : '(empty)');
+  scoutLog('[SCOUT] about result:', about ? `${about.length} chars` : '(empty)');
   const education = extractEducation();
   const certifications = extractCertifications();
   const openToWork = extractOpenToWork();
@@ -899,7 +899,7 @@ async function expandAndExtractAllSkills(profile) {
     return null;
   })();
   if (!skillSection) {
-    console.log('[SCOUT] Skills section never rendered — skipping "Show all skills"');
+    scoutLog('[SCOUT] Skills section never rendered — skipping "Show all skills"');
     return;
   }
 
@@ -984,7 +984,7 @@ async function expandAndExtractAllSkills(profile) {
   });
 
   await closeOverlay();
-  console.log(`[SCOUT] expandAndExtractAllSkills: ${profile.skills.length} total skills`);
+  scoutLog(`[SCOUT] expandAndExtractAllSkills: ${profile.skills.length} total skills`);
 }
 
 // Close whatever overlay we opened (skills "Show all" / contact-info modal).
@@ -1014,7 +1014,7 @@ async function closeOverlay() {
   }
 
   const left = document.querySelector('dialog[open], [aria-modal="true"], .artdeco-modal');
-  console.log('[SCOUT] closeOverlay:', left ? 'overlay still present' : 'closed');
+  scoutLog('[SCOUT] closeOverlay:', left ? 'overlay still present' : 'closed');
 }
 
 const EMAIL_RE = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/;
@@ -1102,11 +1102,11 @@ async function extractContactInfo() {
         if (contactLink || polls >= 20) { clearInterval(timer); resolve(); }
       }, 150);
     });
-    console.log('[SCOUT] contact link poll result:', contactLink ? 'found' : 'not found');
+    scoutLog('[SCOUT] contact link poll result:', contactLink ? 'found' : 'not found');
   }
 
   if (!contactLink) {
-    console.log('[SCOUT] No contact-info link found after 3s poll');
+    scoutLog('[SCOUT] No contact-info link found after 3s poll');
     return { email: '', phone: '', sawOverlay: false, linkFound: false };
   }
 
@@ -1119,7 +1119,7 @@ async function extractContactInfo() {
   // HTML with email/phone inline. No modal, no timing, no navigation.
   try {
     const url = contactLink.href || (window.location.href.split('?')[0].replace(/\/$/, '') + '/overlay/contact-info/');
-    console.log('[SCOUT] Fetching contact overlay:', url);
+    scoutLog('[SCOUT] Fetching contact overlay');
     const res = await fetch(url, { credentials: 'include', headers: { 'accept': 'text/html' } });
     if (res.ok) {
       const html = await res.text();
@@ -1133,19 +1133,19 @@ async function extractContactInfo() {
       const rawPhone = (html.match(/"(?:phoneNumber|number)"\s*:\s*"(\+?[\d\s\-().]{7,18})"/) || [])[1] || '';
       fetchedEmail = got.email || rawEmail || '';
       fetchedPhone = got.phone || (rawPhone ? rawPhone.trim() : '');
-      console.log('[SCOUT] contact info via fetch (DOM+raw):', { email: fetchedEmail, phone: fetchedPhone });
+      scoutLog('[SCOUT] contact info via fetch (DOM+raw):', { email: fetchedEmail ? 'found' : 'none', phone: fetchedPhone ? 'found' : 'none' });
       // Only short-circuit when BOTH fields are in hand. The server-rendered
       // overlay often carries email but loads the phone lazily (only the live
       // modal renders it), so a missing phone must fall through to the modal.
       if (fetchedEmail && fetchedPhone) {
         return { email: fetchedEmail, phone: fetchedPhone, sawOverlay: true, linkFound: true };
       }
-      console.log('[SCOUT] fetch missing phone — opening modal to complete');
+      scoutLog('[SCOUT] fetch missing phone — opening modal to complete');
     } else {
-      console.log('[SCOUT] fetch status', res.status, '— falling back to modal');
+      scoutLog('[SCOUT] fetch status', res.status, '— falling back to modal');
     }
   } catch (e) {
-    console.log('[SCOUT] fetch failed:', e.message, '— falling back to modal');
+    scoutLog('[SCOUT] fetch failed:', e.message, '— falling back to modal');
   }
 
   // Strategy B (fallback): click the link, scrape the live modal.
@@ -1153,7 +1153,7 @@ async function extractContactInfo() {
   // detach the node found earlier; clicking a detached node is a no-op, the
   // modal never opens, and the 10s poll below times out with blank results.
   contactLink = document.querySelector('a[href*="overlay/contact-info"]') || contactLink;
-  console.log('[SCOUT] Clicking contact-info overlay');
+  scoutLog('[SCOUT] Clicking contact-info overlay');
   contactLink.click();
 
   // Phase 1: wait up to 5s for the CONTACT modal container. Generic dialog
@@ -1202,10 +1202,10 @@ async function extractContactInfo() {
   // Short settle so a just-rendered field's siblings (phone under email) finish too
   await new Promise(r => setTimeout(r, 400));
 
-  console.log('[SCOUT] modal URL:', window.location.href.includes('contact-info') ? 'has contact-info' : 'no contact-info in URL');
-  console.log('[SCOUT] modal dialogs:', document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]').length);
-  console.log('[SCOUT] modal mailtos:', document.querySelectorAll('a[href^="mailto:"]').length);
-  console.log('[SCOUT] modal componentkeys:', document.querySelectorAll('[componentkey*="ContactInfo"],[data-sdui-screen*="ContactDetails"]').length);
+  scoutLog('[SCOUT] modal URL:', window.location.href.includes('contact-info') ? 'has contact-info' : 'no contact-info in URL');
+  scoutLog('[SCOUT] modal dialogs:', document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]').length);
+  scoutLog('[SCOUT] modal mailtos:', document.querySelectorAll('a[href^="mailto:"]').length);
+  scoutLog('[SCOUT] modal componentkeys:', document.querySelectorAll('[componentkey*="ContactInfo"],[data-sdui-screen*="ContactDetails"]').length);
 
   let email = '';
   let phone = '';
@@ -1213,18 +1213,18 @@ async function extractContactInfo() {
   // Scope to the contact-info overlay so we don't grab page numbers (follower counts etc).
   // Same finder as the readiness polls above, so we scrape the element we waited on.
   const ctx = findContactContainer() || document.body;
-  console.log('[SCOUT] modal ctx tag:', ctx === document.body ? 'BODY (no modal found)' : ctx.tagName + ' ' + (ctx.getAttribute('componentkey') || ctx.getAttribute('role') || ''));
+  scoutLog('[SCOUT] modal ctx tag:', ctx === document.body ? 'BODY (no modal found)' : ctx.tagName + ' ' + (ctx.getAttribute('componentkey') || ctx.getAttribute('role') || ''));
 
   // Strategy 1+3: mailto link, else the leaf element whose text IS an email.
   // pickEmail prefers a clean leaf over a parent's glued "label+address" text
   // and strips a glued label prefix (the SDUI layout that broke some devices).
   email = pickEmail(ctx);
-  if (email) console.log('[SCOUT] email via pickEmail:', email);
+  if (email) scoutLog('[SCOUT] email via pickEmail');
 
   // Strategy 2: email input value (own profile edit view)
   if (!email) {
     for (const inp of ctx.querySelectorAll('input[type="email"], input[name*="email"], input[id*="email"]')) {
-      if (inp.value) { email = cleanEmail(inp.value); console.log('[SCOUT] email via input:', email); break; }
+      if (inp.value) { email = cleanEmail(inp.value); scoutLog('[SCOUT] email via input'); break; }
     }
   }
 
@@ -1239,7 +1239,7 @@ async function extractContactInfo() {
       let valEl = label.nextElementSibling;
       if (!valEl && block) valEl = block.querySelector('p:nth-of-type(2), dd, a');
       const val = cleanPhone(valEl?.innerText);
-      if (val && /\d{6,}/.test(val)) { phone = val; console.log('[SCOUT] phone via label:', phone); break; }
+      if (val && /\d{6,}/.test(val)) { phone = val; scoutLog('[SCOUT] phone via label'); break; }
     }
   }
 
@@ -1249,7 +1249,7 @@ async function extractContactInfo() {
       const heading = (sec.querySelector('h3, h4, dt, label')?.innerText || '').toLowerCase();
       if (heading.includes('phone') || heading.includes('mobile')) {
         const val = cleanPhone(sec.querySelector('span, p, dd, a')?.innerText);
-        if (val && val.length < 30 && /\d{6,}/.test(val)) { phone = val; console.log('[SCOUT] phone via heading:', phone); break; }
+        if (val && val.length < 30 && /\d{6,}/.test(val)) { phone = val; scoutLog('[SCOUT] phone via heading'); break; }
       }
     }
   }
@@ -1261,7 +1261,7 @@ async function extractContactInfo() {
       const text = cleanPhone(el.innerText);
       if (phoneRe.test(text) && text.length < 25 && !/[a-zA-Z]{3}/.test(text) && (text.match(/\d/g) || []).length >= 7) {
         const m = text.match(phoneRe);
-        if (m) { phone = m[0].trim(); console.log('[SCOUT] phone via regex:', phone); break; }
+        if (m) { phone = m[0].trim(); scoutLog('[SCOUT] phone via regex'); break; }
       }
     }
   }
@@ -1271,7 +1271,7 @@ async function extractContactInfo() {
   email = email || fetchedEmail;
   phone = phone || fetchedPhone;
 
-  console.log('[SCOUT] contact info result:', { email, phone });
+  scoutLog('[SCOUT] contact info result:', { email: email ? 'found' : 'none', phone: phone ? 'found' : 'none' });
   await closeOverlay();
 
   // sawOverlay=false means we never located a contact container (modal didn't
@@ -1315,14 +1315,14 @@ function scrollAndExtract() {
 
     // Capture OTW before scrolling — topcard lazy-unloads when scrolled out of viewport
     const capturedOpenToWork = extractOpenToWork();
-    console.log('[SCOUT] OpenToWork (pre-scroll):', capturedOpenToWork);
+    scoutLog('[SCOUT] OpenToWork (pre-scroll):', capturedOpenToWork);
 
     // Capture the whole topcard pre-scroll too — the topcard unloads when scrolled
     // out, so extractProfile() at the bottom of the scroll can read empty name/
     // title/location and miss a clearance stated in the headline. Restored below
     // for any field that comes back blank.
     const capturedTopcard = extractTopcard();
-    console.log('[SCOUT] Topcard (pre-scroll):', capturedTopcard);
+    scoutLog('[SCOUT] Topcard (pre-scroll) fields:', Object.keys(capturedTopcard || {}).filter(k => capturedTopcard[k]).join(', ') || 'none');
 
     // Capture education/certifications as their sections scroll into view —
     // same virtualization problem as skills: by the bottom of the scroll the
@@ -1351,7 +1351,7 @@ function scrollAndExtract() {
       setTimeout(async () => {
         if (!capturedAbout) {
           capturedAbout = extractAbout();
-          if (capturedAbout) console.log('[SCOUT] About captured at scroll pos', pos);
+          if (capturedAbout) scoutLog('[SCOUT] About captured at scroll pos', pos);
         }
         if (!scanAboutSeen && findSectionByHeading('About')) scanAboutSeen = true;
         captureSkills();
@@ -1365,7 +1365,7 @@ function scrollAndExtract() {
           if (capturedSkills.length) {
             const have = new Set(profile.skills.map(s => s.toLowerCase()));
             capturedSkills.forEach(s => { if (!have.has(s.toLowerCase())) profile.skills.push(s); });
-            console.log(`[SCOUT] merged ${capturedSkills.length} scroll-captured skills; total ${profile.skills.length}`);
+            scoutLog(`[SCOUT] merged ${capturedSkills.length} scroll-captured skills; total ${profile.skills.length}`);
           }
           if (!profile.skills.length) {
             console.warn('[SCOUT] No skills extracted from page (section never seen during scroll)');
@@ -1402,7 +1402,7 @@ function scrollAndExtract() {
             setTimeout(() => {
               const aboutText = extractAbout();
               if (findSectionByHeading('About')) scanAboutSeen = true;
-              console.log('[SCOUT] About after targeted 400px scroll:', aboutText ? aboutText.substring(0, 60) : '(empty)');
+              scoutLog('[SCOUT] About after targeted 400px scroll:', aboutText ? `${aboutText.length} chars` : '(empty)');
               if (aboutText) profile.about = aboutText;
               window.scrollTo(0, 0);
               mainEl.scrollTop = 0;
@@ -1473,7 +1473,7 @@ function mineSkillsAndClearance(profile, sectionText = '') {
   if (textSkills.length) {
     const seen = new Set(profile.skills.map(s => String(s).toLowerCase()));
     for (const s of textSkills) if (!seen.has(s.toLowerCase())) { profile.skills.push(s); seen.add(s.toLowerCase()); }
-    console.log(`[SCOUT] +${textSkills.length} skills mined from experience/about ` +
+    scoutLog(`[SCOUT] +${textSkills.length} skills mined from experience/about ` +
       `(${expText.length} chars parsed roles, ${sectionText.length} chars raw section)`);
   }
 
@@ -1483,7 +1483,7 @@ function mineSkillsAndClearance(profile, sectionText = '') {
     const seen2 = new Set(profile.skills.map(s => String(s).toLowerCase()));
     let added = 0;
     for (const s of listed) if (!seen2.has(s.toLowerCase())) { profile.skills.push(s); seen2.add(s.toLowerCase()); added++; }
-    console.log(`[SCOUT] +${added} off-list skills mined from description lists`);
+    scoutLog(`[SCOUT] +${added} off-list skills mined from description lists`);
   }
 
   // Recompute clearance now that About + the full skills list are populated.
@@ -1516,7 +1516,7 @@ function runExtraction(force = false) {
   extractionSettled = false;
   extractionPromise = (async () => {
     const t0 = Date.now();
-    const lap = (label) => console.log(`[SCOUT] timing: ${label} done at +${Date.now() - t0}ms`);
+    const lap = (label) => scoutLog(`[SCOUT] timing: ${label} done at +${Date.now() - t0}ms`);
     const profile = await scrollAndExtract();
     lap('scroll pass');
 
@@ -1529,7 +1529,7 @@ function runExtraction(force = false) {
       // after scroll, or the side panel opening reflowed the page). One retry
       // after the layout settles. Skipped when the link/overlay WAS found:
       // that's a profile with no public contact info, not a timing miss.
-      console.log('[SCOUT] contact info link never found — retrying once');
+      scoutLog('[SCOUT] contact info link never found — retrying once');
       await new Promise(r => setTimeout(r, 1500));
       contact = await extractContactInfo();
     }
@@ -1557,7 +1557,7 @@ function runExtraction(force = false) {
     };
     let skillsAbsent = false;
     if (Object.keys(pending).length) {
-      console.log(`[SCOUT] empty after scroll — sweeping for: ${Object.keys(pending).join(', ')}`);
+      scoutLog(`[SCOUT] empty after scroll — sweeping for: ${Object.keys(pending).join(', ')}`);
       const found = await sweepForMissing(pending);
       if (found.experience?.length) {
         profile.experience = found.experience;
@@ -1581,10 +1581,10 @@ function runExtraction(force = false) {
     // A blank "yrs exp" chip in the panel means experience_years came back null.
     // Dump what each role parsed to so the cause is visible: no roles at all
     // (section never found / never rendered) vs roles with an empty dates line.
-    console.log(`[SCOUT] experience_years = ${profile.experience_years} from ` +
+    scoutLog(`[SCOUT] experience_years = ${profile.experience_years} from ` +
       `${(profile.experience || []).length} role(s):`,
       (profile.experience || []).map(e =>
-        `${e.title} | dates="${e.dates}" | type="${e.employmentType || '-'}"`));
+        `dates="${e.dates}" | type="${e.employmentType || '-'}"`));
 
     // Full-page refetch only when an About card exists but its text wasn't read.
     if (!profile.about && scanAboutSeen) {
@@ -1615,7 +1615,7 @@ function runExtraction(force = false) {
       if (reExp.length >= (profile.experience || []).length && newLen > oldLen) {
         profile.experience = reExp;
         profile.experience_years = calcExperienceYears(reExp);
-        console.log(`[SCOUT] re-read experience after expanding: ${oldLen} → ${newLen} chars of description`);
+        scoutLog(`[SCOUT] re-read experience after expanding: ${oldLen} → ${newLen} chars of description`);
       }
       const fullerAbout = extractAbout();
       if (fullerAbout && fullerAbout.length > (profile.about || '').length) profile.about = fullerAbout;
@@ -1631,7 +1631,7 @@ function runExtraction(force = false) {
     // profile where they started, not parked mid-page.
     scrollToProfileTop();
 
-    console.log('[SCOUT] LinkedIn parsed:', profile, '| clearance:', profile.clearance || 'None');
+    scoutLog(`[SCOUT] LinkedIn parsed: ${scoutProfileSummary(profile)}`);
     chrome.storage.session.set({ scout_candidate: profile });
     // Extraction finished — surface the result in the side panel.
     requestPanelOpen();

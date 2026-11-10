@@ -233,7 +233,7 @@ function extractRecruiterCertifications(root) {
   const heading = Array.from(card.querySelectorAll('h3, h4, h5, dt, button, span'))
     .find(h => /^(?:licenses?\s*(?:&|and)\s*)?certifications?\b/i.test(rlText(h)));
   if (!heading) {
-    console.log('[SCOUT] Recruiter: Accomplishments card has no Certifications block');
+    scoutLog('[SCOUT] Recruiter: Accomplishments card has no Certifications block');
     return certs;
   }
   // Nearest ancestor of the heading that holds list rows.
@@ -247,7 +247,7 @@ function extractRecruiterCertifications(root) {
     const issuer = lines.slice(1).find(l => l !== dates) || '';
     certs.push({ name, issuer, dates });
   }
-  console.log(`[SCOUT] Recruiter: ${certs.length} certification(s) read from Accomplishments`);
+  scoutLog(`[SCOUT] Recruiter: ${certs.length} certification(s) read from Accomplishments`);
   return certs;
 }
 
@@ -342,11 +342,10 @@ function runRecruiterExtraction(force = false) {
     rlLastSignature = recruiterSignature(live);
     rlLastSignatureId = id;
 
-    console.log(`[SCOUT] experience_years = ${profile.experience_years} from ` +
+    scoutLog(`[SCOUT] experience_years = ${profile.experience_years} from ` +
       `${profile.experience.length} role(s):`,
-      profile.experience.map(e => `${e.title} | dates="${e.dates}" | type="${e.employmentType || '-'}"`));
-    console.log(`[SCOUT] LinkedIn Recruiter parsed in ${Date.now() - t0}ms:`, profile,
-      '| clearance:', profile.clearance || 'None');
+      profile.experience.map(e => `dates="${e.dates}" | type="${e.employmentType || '-'}"`));
+    scoutLog(`[SCOUT] LinkedIn Recruiter parsed in ${Date.now() - t0}ms: ${scoutProfileSummary(profile)}`);
     chrome.storage.session.set({ scout_candidate: profile });
     requestPanelOpen();
     return profile;

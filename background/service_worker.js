@@ -3,6 +3,14 @@
 // local DB. Must be false for any packaged build — scripts/package.ps1 refuses
 // to build while it is on.
 const USE_LOCAL_BACKEND = false;
+
+// Debug logging (scoring inputs, score results, cache activity). Must be false
+// for any packaged build — scripts/package.ps1 refuses to build while it is on.
+// Never log candidate identity (name, email, phone) or a whole profile, even here.
+const DEBUG = false;
+function debugLog(...args) {
+  if (DEBUG) console.log(...args);
+}
 const BASE_URL = USE_LOCAL_BACKEND
   ? "http://localhost:8010"
   : "https://scout-service.wonderfulfield-ebc060c9.eastus.azurecontainerapps.io";
@@ -22,8 +30,14 @@ function scoutHeaders(extra) {
 // status and path so the panel says what actually broke.
 // `priority: "low"` marks background warm-up traffic so the browser schedules a
 // recruiter-facing request (a score) ahead of it.
-async function scoutGetJson(path, { priority } = {}) {
-  const r    = await fetch(`${BASE_URL}${path}`, { headers: scoutHeaders(), ...(priority ? { priority } : {}) });
+// `body` switches to a JSON POST — use it for anything carrying candidate PII,
+// which must never ride in a query string (access logs, proxies).
+async function scoutGetJson(path, { priority, body } = {}) {
+  const r    = await fetch(`${BASE_URL}${path}`, {
+    headers: scoutHeaders(),
+    ...(body !== undefined ? { method: "POST", body: JSON.stringify(body) } : {}),
+    ...(priority ? { priority } : {}),
+  });
   const text = await r.text();
   if (!r.ok) {
     throw new Error(r.status === 404
@@ -1565,7 +1579,7 @@ async function computeScore(requirements, jobTitle, candidate, resumeText = "") 
   const missingReq  = required_skills.filter(s => !isMatch(s));
 
   // Debug: full scoring inputs/outputs — compare across browsers when scores diverge.
-  console.log("[SCOUT] computeScore inputs:", {
+  debugLog("[SCOUT] computeScore inputs:", {
     candidateSkills: cSkills,
     expYears,
     required_skills,
@@ -1863,7 +1877,7 @@ async function repairBackendLocation(result, jd_id, candidate) {
   const locLine = locationSentence(jdRemote, jdState, candState, candidate.location);
   const rationale = [result.rationale, locLine].filter(Boolean).join(" ").trim();
 
-  console.log(`[SCOUT] location repair: bucket restored (jd ${jdRemote ? "Remote" : jdState}`
+  debugLog(`[SCOUT] location repair: bucket restored (jd ${jdRemote ? "Remote" : jdState}`
     + ` vs candidate ${candState || "?"}) | score ${result.score} → ${score}`);
   return { ...result, score, label: fitLabel(score), rationale, categories, gates, auto_schedule };
 }
@@ -1878,9 +1892,11 @@ async function repairBackendLocation(result, jd_id, candidate) {
 // points, so a filtered chip list left the card contradicting itself — "21/24"
 // beside a 77% bar still computed over the 26 the backend counted, and removing
 // a junk requirement moved no number at all. Recompute the two skill fills off
-// the surviving chips (prominence-weighted for required, exactly as
-// computeScore does) and renormalize the composite, with the same guard
-// repairBackendLocation uses: if replaying the backend's own fills doesn't
+// the surviving chips as plain matched ÷ total, for required and preferred
+// alike, which is exactly what computeScore does. Required stopped being
+// prominence-weighted in #7; don't reintroduce weighting here alone, or the bar
+// stops matching the "N/M" count beside it. Then renormalize the composite,
+// with the same guard repairBackendLocation uses: if replaying the backend's own fills doesn't
 // reproduce its score, the two sides disagree on the formula and patching the
 // number from here would be a guess.
 function sanitizeCategorySkills(result) {
@@ -1901,7 +1917,7 @@ function sanitizeCategorySkills(result) {
       ? { ...c, matched: clean(c.matched), missing: clean(c.missing) }
       : c);
   if (!dropped.length) return result;
-  console.log("[SCOUT] dropped non-skill chips from backend result:", dropped.join(", "));
+  debugLog("[SCOUT] dropped non-skill chips from backend result:", dropped.join(", "));
 
   const categories = cleaned.map(c => {
     if (!c || !Array.isArray(c.matched) || !Array.isArray(c.missing)) return c;
@@ -1931,7 +1947,7 @@ function sanitizeCategorySkills(result) {
       && !!gates.clearance && !!gates.locality
     : !!result.auto_schedule && score >= 80;
 
-  console.log(`[SCOUT] chip filter: ${dropped.length} chip(s) dropped | score ${result.score} → ${score}`);
+  debugLog(`[SCOUT] chip filter: ${dropped.length} chip(s) dropped | score ${result.score} → ${score}`);
   return { ...result, score, label: fitLabel(score), categories, gates, auto_schedule };
 }
 
@@ -1972,7 +1988,7 @@ async function scoreCandidateForJd(jd_id, candidate, resume_text) {
     const seen = new Set();
     const resumeSkills = [...findKeywords(resume_text), ...listed, ...fromExp]
       .filter(s => { const k = canonicalSkill(s); return seen.has(k) ? false : seen.add(k); });
-    console.log(`[SCOUT] résumé skills: ${resumeSkills.length}`
+    debugLog(`[SCOUT] résumé skills: ${resumeSkills.length}`
       + ` (${listed.length} from Skills section, ${fromExp.length} from Experience)`,
       "\n[SCOUT]   Skills section:", listed.join(", ") || "(none)",
       "\n[SCOUT]   Experience:", fromExp.join(", ") || "(none)");
@@ -2045,7 +2061,7 @@ async function scoreUncached(jd_id, scored, resume_text) {
       await repairBackendLocation(backend, jd_id, scored));
     // Which buckets are active after the repair — the breakdown card renders only
     // these, so a missing row (e.g. location) means neither side could resolve it.
-    console.log("[SCOUT] score source: backend | buckets:",
+    debugLog("[SCOUT] score source: backend | buckets:",
       (repaired.categories || []).map(c => `${c.key}=${c.active ? "on" : "off"}`).join(" ") || "none",
       "| candidate location:", scored.location || "(none)");
     return { ...repaired, source: "backend" };
@@ -2054,7 +2070,7 @@ async function scoreUncached(jd_id, scored, resume_text) {
   // 2) Local fallback (per-device embeddings — may differ across browsers).
   const cached = await getJobRequirements(jd_id);
   const result = await computeScore(cached.requirements, cached.title, scored, resume_text);
-  console.log("[SCOUT] score source: local | buckets:",
+  debugLog("[SCOUT] score source: local | buckets:",
     (result.categories || []).map(c => `${c.key}=${c.active ? "on" : "off"}`).join(" "),
     "| jd_state:", cached.requirements.jd_state || "(none)",
     "| jd_remote:", !!cached.requirements.jd_remote,
@@ -2189,7 +2205,7 @@ async function prefetchJobDescriptions(jobs) {
   } finally {
     prefetchRunning = false;
   }
-  console.log(`[SCOUT] Pre-cached ${jobCache.size} job descriptions (${done} fetched)`);
+  debugLog(`[SCOUT] Pre-cached ${jobCache.size} job descriptions (${done} fetched)`);
   await publishJobClearances();
 }
 
@@ -2224,7 +2240,7 @@ async function publishJobClearances() {
     console.warn("[SCOUT] clearance cache merge failed:", e.message);
   }
 
-  console.log(`[SCOUT] JD clearances: ${Object.keys(map).length} of ${jobCache.size} jobs`,
+  debugLog(`[SCOUT] JD clearances: ${Object.keys(map).length} of ${jobCache.size} jobs`,
     Object.entries(map).map(([id, l]) => `${id}=${l}`).join(", "));
   // The panel may be closed — a failed send is expected, not an error.
   chrome.runtime.sendMessage({ type: "JD_CLEARANCES", data: map }).catch(() => {});
@@ -2488,7 +2504,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         const { jd_id, candidate, resume_text } = payload;
         const result = await scoreCandidateForJd(jd_id, candidate, resume_text);
-        console.log(`[SCOUT] Score (${result.source}):`, result);
+        debugLog(`[SCOUT] Score (${result.source}):`, result);
         sendResponse({ ok: true, data: result, source: result.source });
       } catch (e) {
         console.error("[SCOUT] GET_SCORE error:", e.message);
@@ -2530,7 +2546,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
 
         results.sort((a, b) => b.score - a.score);
-        console.log(`[SCOUT] SCORE_ALL: ${results.length}/${jobs.length} scored, best:`, results[0]);
+        debugLog(`[SCOUT] SCORE_ALL: ${results.length}/${jobs.length} scored, best:`, results[0]);
         sendResponse({ ok: true, data: results });
       } catch (e) {
         console.error("[SCOUT] SCORE_ALL error:", e.message);
@@ -2541,18 +2557,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   // ── CHECK_CANDIDATE — is this profile already on the selected job in SCOUT? ─
-  // A backend without the lookup route (404) reads as "not there", so the panel
-  // falls back to the plain Add flow.
+  // POST, not GET: email and profile URL are PII and must stay out of query
+  // strings. A backend without the route (404), or one still serving only the
+  // old GET lookup (405), reads as "not there", so the panel falls back to the
+  // plain Add flow.
   if (type === "CHECK_CANDIDATE") {
     (async () => {
       try {
         const { job_id, profile_url, email } = payload || {};
-        const qs = new URLSearchParams({ job_id: job_id || "", profile_url: profile_url || "", email: email || "" });
-        const d = await scoutGetJson(`/api/scout/candidates/lookup?${qs}`);
+        const d = await scoutGetJson("/api/scout/candidates/lookup", {
+          body: { job_id: job_id || "", profile_url: profile_url || "", email: email || "" },
+        });
         sendResponse({ ok: true, exists: !!d.exists, applicant_id: d.applicant_id || "",
                        candidate_name: d.candidate_name || "", score: d.score ?? null });
       } catch (e) {
-        if (/HTTP 404/.test(e.message)) { sendResponse({ ok: true, exists: false }); return; }
+        if (/HTTP 40[45]\b/.test(e.message)) { sendResponse({ ok: true, exists: false }); return; }
         console.warn("[SCOUT] CHECK_CANDIDATE error:", e.message);
         sendResponse({ ok: false, error: e.message });
       }
@@ -2629,7 +2648,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const jazzhrError = data.applicant?._error;
         const jazzhrId    = data.applicant?.id || data.applicant?.prospect_id || data.applicant_id;
         if (data.ok && !jazzhrError && jazzhrId) {
-          console.log("[SCOUT] Candidate added:", jazzhrId);
+          debugLog("[SCOUT] Candidate added:", jazzhrId);
           sendResponse({
             ok:           true,
             status:       "added",

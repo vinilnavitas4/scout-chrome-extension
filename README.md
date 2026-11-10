@@ -56,11 +56,16 @@ Chrome Extension (this repo)
 The authoritative server scorer, `backend/score_endpoint.py`, lives in the **SCOUT backend repo**, not here. See [Scoring Mechanism](#scoring-mechanism-detailed) — the two are currently out of sync.
 
 ### Permissions
-`activeTab`, `storage`, `scripting`, `sidePanel`, `offscreen`, `cookies`.
+`activeTab`, `storage`, `scripting`, `sidePanel`, `offscreen`, `cookies`, `identity` (Microsoft sign-in).
 
-Host permissions: LinkedIn, Dice, `api.jazz.co` (JazzHR cookie), the SCOUT Azure backend, and the Hugging Face / jsDelivr CDNs the local model loads from. CSP allows `'wasm-unsafe-eval'` for the ONNX runtime; the model runs single-threaded because the extension CSP blocks the `blob:` workers a threaded build would spawn.
+Host permissions: LinkedIn, Dice, `api.jazz.co` (JazzHR cookie), the SCOUT Azure backend, `login.microsoftonline.com` (Microsoft sign-in token endpoint), and the Hugging Face / jsDelivr CDNs the local model loads from. CSP allows `'wasm-unsafe-eval'` for the ONNX runtime; the model runs single-threaded because the extension CSP blocks the `blob:` workers a threaded build would spawn.
 
-### Backend API (all via the service worker, with header `X-Scout-Key`)
+### Authentication
+Each recruiter signs in with their Navitas Microsoft account (`background/auth.js`): authorization code + PKCE via `chrome.identity.launchWebAuthFlow` against the SCOUT dashboard's Entra app (`48fbc0fa-…`). Every backend call sends `Authorization: Bearer <id_token>`; the backend validates it and applies the user's SCOUT role (viewers and unknown accounts get 403). Tokens live in `chrome.storage.session` and renew with the refresh token; the panel shows a **Sign in with Microsoft** banner when there is no session.
+
+The extension's redirect URI, `https://<extension-id>.chromiumapp.org/`, must be registered on that app under **Single-page application**, once per extension ID (unpacked dev ID and store ID differ). The service worker logs the exact value on start (`[SCOUT] Entra redirect URI: …`).
+
+### Backend API (all via the service worker, with the recruiter's Microsoft ID token)
 | Endpoint | Purpose |
 |----------|---------|
 | `GET /api/scout/jobs` | Active JDs for the picker (cached in `storage.local`, stale-while-revalidate). Carries no clearance — see below |
@@ -215,11 +220,21 @@ Load in Chrome:
 
 Then open a LinkedIn `/in/` or Dice Talent Search profile and click the floating SCOUT button on the page (or the toolbar icon) to open the side panel.
 
-> The backend base URL and the `X-Scout-Key` shared secret live in `background/service_worker.js`.
+> The backend base URL lives in `background/service_worker.js`; the Entra tenant/app IDs in `background/auth.js`. Sign in from the panel before scoring.
 
 The embedding model (~23 MB, quantized `Xenova/all-MiniLM-L6-v2`) downloads from the Hugging Face hub on first use and is then served from browser Cache Storage. The offscreen document warms it on load, so the first score doesn't pay the download; until it's ready the panel shows a loading state and clears it on `MODEL_READY`. This only affects the **local** fallback path.
 
+### Distribution (Navitas-only — do not list publicly)
+The backend key (`SCOUT_KEY` in `background/service_worker.js`) ships inside the package, so anyone who gets the package can call the Scout API with it, including score overwrite and paid SignalHire lookups. Until per-recruiter auth replaces the shared key, the extension is distributed only to Navitas recruiters:
+
+1. Build the zip: `powershell -ExecutionPolicy Bypass -File scripts/package.ps1`. This removes the localhost host permission and refuses builds with `USE_LOCAL_BACKEND = true`.
+2. Partner Center → Edge Add-ons → set **Visibility: Hidden** before submitting. Never choose Public. Hidden keeps it out of search but doesn't restrict who can install it, so don't share the listing link outside Navitas.
+3. Navitas IT force-installs it on managed Edge through Intune, using the `ExtensionInstallForcelist` policy with `<store extension ID>;https://edge.microsoft.com/extensionwebstorebase/v1/crx`.
+4. Rotate `SCOUT_API_KEY` on the backend and `SCOUT_KEY` here before the first store build. The current key is in git history and in builds already handed out.
+
 ### Debugging a score
+Debug logging is off by default, and `scripts/package.ps1` refuses to build with it on. For local debugging, set `const DEBUG = true` in `background/service_worker.js` (scoring logs) and/or `var SCOUT_DEBUG = true` in `content_scripts/debug.js` (extraction logs in the page console). Use `debugLog()` / `scoutLog()` rather than `console.log`; the packager rejects bare `console.log` calls. Even in debug mode, never log a whole profile or contact values: use `scoutProfileSummary()`.
+
 Open the service worker console from `chrome://extensions` → **service worker**:
 
 | Log line | Tells you |

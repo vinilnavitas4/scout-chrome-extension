@@ -25,19 +25,22 @@
 <body>
 <main>
   <h1>SCOUT — Candidate Fit Scorer: Privacy Policy</h1>
-  <p class="meta">Effective date: September 24, 2026 · Publisher: Navitas Business Consulting, Inc.</p>
+  <p class="meta">Effective date: November 10, 2026 · Publisher: Navitas Business Consulting, Inc.</p>
 
   <p>
-    SCOUT is a browser extension for Navitas recruiters. It reads candidate profiles on LinkedIn and Dice,
-    scores how well each candidate fits open job requisitions, and, when the recruiter asks, adds the
-    candidate to Navitas's applicant tracking system (JazzHR). This policy covers what data the extension
-    handles, why, and where it goes.
+    SCOUT is a browser extension for Navitas recruiters. It reads candidate profiles on LinkedIn (including
+    LinkedIn Recruiter Lite) and Dice, scores how well each candidate fits open job requisitions, and, when
+    the recruiter asks, adds the candidate to Navitas's recruiting systems: the SCOUT backend and, for
+    JazzHR jobs, Navitas's applicant tracking system (JazzHR). It can also look up a candidate's contact
+    details through SignalHire when the recruiter asks. This policy covers what data the extension handles,
+    why, and where it goes.
   </p>
 
   <h2>1. Who can use SCOUT</h2>
   <p>
     SCOUT is an internal recruiting tool. It works only with Navitas's SCOUT backend service and JazzHR
-    account. It is not meant for the general public.
+    account. It is not listed publicly and is not meant for the general public: Navitas IT installs it on
+    Navitas recruiters' managed browsers.
   </p>
 
   <h2>2. Data the extension handles</h2>
@@ -48,15 +51,24 @@
       <td>Candidate profile information: name, headline/title, location, about section, work experience,
           education, skills, certifications, security clearance, "open to work" status, and contact details
           (email and phone) when they appear on the page</td>
-      <td>LinkedIn or Dice profile pages the recruiter is viewing</td>
-      <td>Calculate fit scores against job requisitions. If the recruiter clicks to add the candidate,
-          create the candidate record in JazzHR.</td>
+      <td>LinkedIn profile pages, LinkedIn Recruiter Lite candidate profiles, and Dice profile pages the
+          recruiter is viewing</td>
+      <td>Calculate fit scores against job requisitions. Check whether the candidate is already in SCOUT for
+          the selected job. If the recruiter clicks to add the candidate, create the candidate record in
+          SCOUT and, for JazzHR jobs, in JazzHR.</td>
+    </tr>
+    <tr>
+      <td>Candidate email address and phone number found by SignalHire</td>
+      <td>SignalHire, via the SCOUT backend, only when the recruiter clicks "Find email" on a public LinkedIn
+          profile</td>
+      <td>Fill in contact details the profile page does not show, so the recruiter can add the
+          candidate.</td>
     </tr>
     <tr>
       <td>Candidate résumé files (PDF) and the text taken from them</td>
       <td>Dice profile pages the recruiter is viewing</td>
       <td>Read the résumé text for scoring. If the recruiter adds the candidate, attach the file to the
-          JazzHR record.</td>
+          candidate record.</td>
     </tr>
     <tr>
       <td>Job requisition data: titles and descriptions</td>
@@ -84,16 +96,33 @@
 
   <h2>3. Where data is sent</h2>
   <ul>
-    <li><strong>Navitas SCOUT backend</strong> (hosted on Microsoft Azure). Candidate profile data is sent
-        here for scoring. When the recruiter clicks to add a candidate, the profile, the résumé, and the
-        JazzHR session token are also sent. All traffic uses HTTPS.</li>
-    <li><strong>JazzHR</strong>. The SCOUT backend passes candidates that recruiters choose to add on to
-        Navitas's JazzHR account.</li>
+    <li><strong>Navitas SCOUT backend</strong> (hosted on Microsoft Azure). All traffic uses HTTPS. The
+        extension sends data here when:
+      <ul>
+        <li>a profile is scored: the candidate profile data, to calculate fit scores;</li>
+        <li>a LinkedIn profile is scored against a job: the selected job, the candidate's LinkedIn profile URL, and
+            email address (if known), to check whether the candidate is already in SCOUT for that job;</li>
+        <li>the recruiter clicks "Update score" on a candidate already in SCOUT: the selected job, SCOUT's
+            candidate ID, and the new fit score;</li>
+        <li>the recruiter clicks "Find email": the candidate's LinkedIn profile URL, which the backend passes
+            to SignalHire (see below);</li>
+        <li>the recruiter clicks to add a candidate: the profile, the résumé, any override note, and the
+            JazzHR session token.</li>
+      </ul>
+    </li>
+    <li><strong>JazzHR</strong>. For JazzHR jobs, the SCOUT backend passes candidates that recruiters choose
+        to add on to Navitas's JazzHR account. Candidates added to SCOUT-only (internal) jobs are kept in
+        the SCOUT backend and are not sent to JazzHR.</li>
+    <li><strong>SignalHire</strong> (<code>signalhire.com</code>), a contact-data provider. Only when the
+        recruiter clicks "Find email" on a public LinkedIn profile, the SCOUT backend sends that profile's
+        URL to SignalHire, and SignalHire returns the email address and phone number it has for that
+        person. No other candidate data is sent to SignalHire. SignalHire handles the data it receives
+        under its own privacy policy.</li>
     <li><strong>Hugging Face</strong> (<code>huggingface.co</code>). The extension downloads a public
         language model (all-MiniLM-L6-v2) once and keeps it in the browser cache. Skill matching then runs
         on the recruiter's own computer. <strong>No candidate data is sent to Hugging Face.</strong></li>
   </ul>
-  <p>SCOUT does not sell, rent, or share data with any other third party.</p>
+  <p>SCOUT does not sell or rent data, and does not share it with any third party other than those listed above.</p>
 
   <h2>4. What is stored in the browser</h2>
   <ul>
@@ -110,26 +139,27 @@
 
   <h2>5. Retention</h2>
   <p>
-    Candidates added to JazzHR are kept according to Navitas's recruiting records policy and the JazzHR
-    account settings. Profile data sent only for scoring, for candidates who are not added, is used to
+    Candidates added to SCOUT or JazzHR are kept according to Navitas's recruiting records policy and,
+    for JazzHR, the JazzHR account settings. Profile data sent only for scoring, for candidates who are not added, is used to
     calculate the score and is not kept as a candidate record.
   </p>
 
   <h2>6. Browser permissions</h2>
   <ul>
-    <li><code>activeTab</code>, <code>scripting</code>: read the LinkedIn or Dice profile in the current tab.</li>
+    <li><code>activeTab</code>, <code>scripting</code>: read the LinkedIn, LinkedIn Recruiter Lite, or Dice profile in the current tab.</li>
     <li><code>storage</code>: the session and local caches described above.</li>
     <li><code>sidePanel</code>: show the SCOUT panel next to the page.</li>
     <li><code>offscreen</code>: run the local language model and read résumé PDFs in a hidden extension page.</li>
     <li><code>cookies</code>: read the JazzHR session cookie described in section 2, and nothing else.</li>
-    <li>Host access: <code>linkedin.com</code>, <code>dice.com</code> (profile pages); <code>api.jazz.co</code>
+    <li>Host access: <code>linkedin.com</code> (profile and Recruiter Lite pages), <code>dice.com</code> (profile pages); <code>api.jazz.co</code>
         (JazzHR session); the SCOUT backend; <code>huggingface.co</code> (model download).</li>
   </ul>
 
   <h2>7. Security</h2>
   <p>
-    All data is sent over HTTPS. Only authorized Navitas personnel can access the SCOUT backend and
-    JazzHR.
+    All data is sent over HTTPS. The extension is distributed only to Navitas recruiters, and the SCOUT
+    backend rejects requests that do not carry the extension's access credential. Navitas's recruiting
+    data in the SCOUT backend and JazzHR is available only to authorized Navitas personnel.
   </p>
 
   <h2>8. Candidates' rights</h2>
