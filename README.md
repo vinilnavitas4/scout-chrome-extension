@@ -143,11 +143,12 @@ Each bucket yields a fill of 0–1. A bucket is **active** only when the JD stat
 
 | Bucket | Weight | Active when | Fill |
 |--------|-------:|-------------|------|
-| Required Skills | 35 | always | prominence-weighted matched ÷ total |
+| Required Skills | 35 | always | matched ÷ total |
 | Preferred Skills | 15 | JD lists any | matched ÷ total |
 | Clearance | 20 | JD states one | meets/exceeds → 1 · holds a lower level → 0.5 · none → 0 (an unspecified "active clearance" counts as 1) |
 | Education | 15 | JD states a degree | meets/exceeds → 1 · lower degree → 0.5 · none → 0 |
-| Location / Commute | 15 | JD is remote, **or** both regions known | remote → 1 · same region → 1 · different → 0 |
+| Location / Commute | 15 | JD names a place (not remote) **and** both regions known | same region → 1 · different → 0 (a remote JD leaves the bucket out — no free credit) |
+| Experience | 15 | JD states years **and** candidate years known | candidate ÷ required, capped at 1 (a known 0 years scores 0; unknown stays out) |
 
 ```
 score = clamp(round( Σ active (weight / Σ active weights) × fill × 100 ), 5, 99)
@@ -155,7 +156,9 @@ score = clamp(round( Σ active (weight / Σ active weights) × fill × 100 ), 5,
 
 Regions are country-namespaced (`US-TX`, `IN-TN`), so the same rule works outside the US. Candidate degree level is read from **Education-section entries only** — a stray "master's" in About or résumé prose can't inflate it. `calibrate()` (a logistic squash) is wired in but **disabled**; raw passes through.
 
-> The backend's location detection is weaker than this worker's, so it drops the Location bucket on postings that do name a place. `repairBackendLocation` resolves the region locally, folds the bucket back in, and renormalizes the composite — the ring and the breakdown card are always derived from the same category list.
+> The backend's location detection is weaker than this worker's, so it drops the Location bucket on postings that do name a place. `repairBackendLocation` resolves the region locally, folds the bucket back in, and renormalizes the composite — the ring and the breakdown card are always derived from the same category list. On a remote JD it does the reverse: a backend-scored Location bucket is removed, matching the local rule.
+>
+> The backend has no Experience bucket at all; `repairBackendExperience` adds it the same way (shared `experienceBucket` helper, same weight and wording as the local path). Both repairs, and `sanitizeCategorySkills`, run through `rescoreBackendResult`, which first replays the backend's own categories and leaves the result untouched if that doesn't reproduce the backend's score.
 
 ### Step 4 — Label, rationale, breakdown
 | Score | Label |

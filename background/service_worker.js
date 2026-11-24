@@ -178,9 +178,21 @@ function knownSkills() {
   return KNOWN_SKILLS;
 }
 
+// Compounds whose qualifier tail names a DIFFERENT product, not a shape of the
+// head skill: "API Management" is a gateway product, not "API"; "Oracle Cloud"
+// is OCI, not the Oracle database. Peeling these to the known head would match
+// any résumé listing the head alone. Keyed on the noise-stripped normalized form.
+const DISTINCT_COMPOUNDS = new Set([
+  "api management", "azure api management",
+  "oracle cloud", "sap cloud",
+  "sql server management",
+]);
+
 function canonicalSkill(s) {
   let n = normalizeSkill(s);
   n = SKILL_ALIASES.get(n) || n;
+  const whole = n.replace(SKILL_NOISE_TAIL_RE, "").trim() || n;
+  if (DISTINCT_COMPOUNDS.has(whole)) return whole;
   // Peel qualifier tails looking for a known skill ("fast api framework" → "fast
   // api" → alias → "fastapi"). Intermediates need not themselves be skills —
   // "aws cloud services" only reaches "aws" by way of "aws cloud" — but the peel
@@ -219,6 +231,9 @@ const TOOL_KEYWORDS = [
   "Prometheus","Grafana","Datadog","Splunk","ELK","New Relic","Dynatrace","AppDynamics","Nagios",
   "OpenShift","Rancher","Istio","Service Mesh","Lambda","EC2","S3","EKS","ECS","RDS","CloudFormation",
   "RabbitMQ","ActiveMQ","SQS","Event Hubs","Service Bus","gRPC","SOAP","WebSockets","Swagger","OpenAPI",
+  // JWT deliberately absent: it is a security umbrella listed in GENERIC_SKILL_WORDS
+  // (a JD's "secure APIs (OAuth, JWT, …)"), not a tool a résumé lists, so as a
+  // keyword it only produced a permanent Missing chip.
   "OAuth","SAML","OIDC","Okta","Active Directory","Entra","Cognito","Vault","Zero Trust","SIEM",
   "Postman","Cypress","Playwright","TestNG","Cucumber","JMeter","Appium","Jasmine","Jest","Mocha",
   "Confluence","Bitbucket","Kanban","Figma","Workday","SAP","Dynamics 365","Sitecore","WordPress","Snowpark"
@@ -1410,6 +1425,9 @@ async function backendScore(jd_id, candidate, resume_text) {
     candidate: {
       title:            candidate.title || "",   // headline — backend scans it for clearance
       skills:           candidate.skills || [],
+      // `|| 0` on purpose: the backend model is `float = 0` (null → 422) and its
+      // scorer never reads years. Unknown-vs-0 is handled client-side by
+      // repairBackendExperience, which sees the raw value.
       experience_years: candidate.experience_years || 0,
       location:         candidate.location  || "",
       clearance:        candidate.clearance || "",
@@ -1515,7 +1533,9 @@ function makeTextMatcher(rawText) {
 async function computeScore(requirements, jobTitle, candidate, resumeText = "") {
   const { required_skills, preferred_skills, required_years } = requirements;
   const cSkills  = candidate.skills || [];
-  const expYears = candidate.experience_years || 0;
+  // null = years unknown (bucket stays out); 0 = genuinely none (full penalty).
+  // `|| 0` used to merge the two, so a fresh grad skipped the experience bucket.
+  const expYears = candidate.experience_years ?? null;
 
   // Text scanned for skills beyond the skills list: résumé replaces the profile
   // (same authority rule as the skills-replace above), else every experience
@@ -1665,16 +1685,17 @@ async function computeScore(requirements, jobTitle, candidate, resumeText = "") 
 
   // Experience bucket — active when the JD states years and the candidate's
   // total is known. Meets → full; short → the fraction held (3 of 5 → 0.6).
-  // Unknown candidate years stay out, same as location.
-  const candYears = Number(expYears) || 0;
-  const experienceActive = required_years > 0 && candYears > 0;
-  const experienceFill = experienceActive ? Math.min(candYears / required_years, 1) : 0;
+  // Unknown candidate years stay out, same as location. A known 0 is NOT
+  // unknown — it scores 0 of the requirement. Shared with the backend repair.
+  const expBucket = experienceBucket(required_years, expYears);
+  const experienceActive = expBucket.category.active;
+  const experienceFill = expBucket.category.fill;
 
   // ── Composite (doc §3.3 weights) ────────────────────────────────────────────
   // Required 35 / Preferred 15 / Clearance 20 / Education 15 / Location 15 /
   // Experience 15. Renormalize so only PRESENT buckets contribute and they sum
   // to 100 — no free credit for an unstated constraint.
-  const W_REQ = 35, W_PREF = 15, W_CLR = 20, W_EDU = 15, W_LOC = 15, W_EXP = 15;
+  const W_REQ = 35, W_PREF = 15, W_CLR = 20, W_EDU = 15, W_LOC = 15, W_EXP = W_EXPERIENCE;
   let active = W_REQ;                                  // required is always present here
   if (preferred_skills.length) active += W_PREF;
   if (clearanceActive)         active += W_CLR;
@@ -1705,10 +1726,7 @@ async function computeScore(requirements, jobTitle, candidate, resumeText = "") 
     { key: "location",  name: "Location / Commute", weight: W_LOC, active: locationActive,
       fill: locationActive ? locationFill : 0,
       detected: formatRegion(candState) || (candidate.location || "").trim() || "Unknown", required: jdLoc || "Any" },
-    { key: "experience", name: "Experience",        weight: W_EXP, active: experienceActive,
-      fill: experienceFill,
-      detected: candYears > 0 ? `${+candYears.toFixed(1)} yrs` : "Unknown",
-      required: required_years ? `${required_years}+ yrs` : "None" },
+    expBucket.category,
   ];
 
   // ── Auto-scheduling gate (doc §4) — pass/fail on the four critical categories,
@@ -1742,14 +1760,7 @@ async function computeScore(requirements, jobTitle, candidate, resumeText = "") 
   }
   if (matchedPref.length > 0) parts.push(`Preferred: ${matchedPref.slice(0, 3).join(", ")}.`);
   if (missingReq.length  > 0) parts.push(`Missing: ${missingReq.slice(0, 3).join(", ")}.`);
-  if (required_years) {
-    const yrs = +candYears.toFixed(1);
-    parts.push(!experienceActive
-      ? `Experience not stated; role requires ${required_years}+ years.`
-      : experienceFill >= 1
-        ? `${yrs} years' experience — meets the ${required_years}+ required.`
-        : `${yrs} years' experience, below the ${required_years}+ required.`);
-  }
+  if (expBucket.sentence) parts.push(expBucket.sentence);
   if (educationActive) {
     parts.push(educationFill === 1
       ? `Holds a ${candEdu.label} — meets the ${reqEdu.label} requirement.`
@@ -1824,11 +1835,86 @@ async function getJobRequirements(jd_id) {
 // the region here and fold the bucket back in, renormalizing the composite over
 // the buckets that are then active. No-op when the location is genuinely unknown
 // on either side (missing data must not penalize the candidate).
+// Re-derive a backend result's composite from edited categories. Guard: replaying
+// the backend's OWN categories must reproduce its score — if it doesn't, the two
+// sides disagree on the formula and patching the number from here would be a
+// guess, so return null and let the caller decide what to keep.
+// `gatesPatch(categories, gates)` returns the gate overrides for the new buckets.
+function rescoreBackendResult(result, cats, categories, gatesPatch, tag) {
+  const before = compositeFromCategories(cats);
+  const after  = compositeFromCategories(categories);
+  if (before === null || after === null) return null;
+  const rebuilt = clampScore(calibrate(before));
+  if (Math.abs(rebuilt - result.score) > 1) {
+    console.warn(`[SCOUT] ${tag}: score formula mismatch (backend ${result.score}, local ${rebuilt})`);
+    return null;
+  }
+  const score = clampScore(calibrate(after));
+  const gates = result.gates ? { ...result.gates, ...gatesPatch(result.gates) } : result.gates;
+  const auto_schedule = gates
+    ? score >= 80 && !!gates.required_skills && !!gates.certifications
+      && !!gates.clearance && !!gates.locality
+    : !!result.auto_schedule && score >= 80;
+  return { ...result, score, label: fitLabel(score), categories, gates, auto_schedule };
+}
+
+// Experience bucket, shared by computeScore and the backend repair so both
+// paths score and word it identically. `rawYears`: null/undefined/"" = unknown
+// (bucket stays out, no penalty for missing data); a known 0 is a real 0.
+const W_EXPERIENCE = 15;
+function experienceBucket(requiredYears, rawYears) {
+  const req = Number(requiredYears) || 0;
+  const years = rawYears == null || rawYears === "" ? null : Number(rawYears);
+  const known = Number.isFinite(years) && years >= 0;
+  const active = req > 0 && known;
+  const fill = active ? Math.min(years / req, 1) : 0;
+  const yrs = known ? +years.toFixed(1) : 0;
+  const sentence = !req ? ""
+    : !active ? `Experience not stated; role requires ${req}+ years.`
+    : fill >= 1 ? `${yrs} years' experience — meets the ${req}+ required.`
+    : `${yrs} years' experience, below the ${req}+ required.`;
+  return {
+    category: { key: "experience", name: "Experience", weight: W_EXPERIENCE, active, fill,
+      detected: known ? `${yrs} yrs` : "Unknown", required: req ? `${req}+ yrs` : "None" },
+    sentence,
+  };
+}
+
+// The backend scorer has no experience bucket at all (its weights stop at
+// location), so a backend-served score ignored years entirely — a fresh grad
+// scored the same against a "10+ years" JD as a 15-year veteran, while the local
+// path penalized them. Fold the bucket in when the JD states years and the
+// candidate's are known, renormalizing under the same guard as the location
+// repair. A backend that starts sending its own experience category is left alone.
+async function repairBackendExperience(result, jd_id, candidate) {
+  const cats = result.categories;
+  if (!Array.isArray(cats) || !cats.length) return result;
+  if (cats.some(c => c && c.key === "experience")) return result;
+
+  let requirements;
+  try {
+    ({ requirements } = await getJobRequirements(jd_id));
+  } catch (e) {
+    console.warn("[SCOUT] experience repair: job fetch failed —", e.message);
+    return result;
+  }
+
+  const { category, sentence } = experienceBucket(requirements.required_years, candidate.experience_years);
+  if (!category.active) return result;           // unstated or unknown → stays out
+
+  const repaired = rescoreBackendResult(result, cats, [...cats, category], () => ({}), "experience repair");
+  if (!repaired) return result;
+  const rationale = [result.rationale, sentence].filter(Boolean).join(" ").trim();
+  debugLog(`[SCOUT] experience repair: bucket added (${category.detected} vs ${category.required})`
+    + ` | score ${result.score} → ${repaired.score}`);
+  return { ...repaired, rationale };
+}
+
 async function repairBackendLocation(result, jd_id, candidate) {
   const cats = result.categories;
   if (!Array.isArray(cats) || !cats.length) return result;
   const loc = cats.find(c => c && c.key === "location");
-  if (!loc || loc.active) return result;
+  if (!loc) return result;
 
   let requirements;
   try {
@@ -1841,9 +1927,24 @@ async function repairBackendLocation(result, jd_id, candidate) {
   const jdRemote  = !!requirements.jd_remote;
   const jdState   = requirements.jd_state || "";
   const candState = detectState(candidate.location || "", true);
-  // A remote JD leaves location out of the score on purpose (no free credit) —
-  // never fold it back in here.
-  if (jdRemote) return result;
+
+  // A remote JD leaves location out of the score on purpose (no free credit),
+  // exactly as computeScore does. A backend that still scores remote as a full
+  // location match would hand out the points the local path removed, so the same
+  // candidate got two different composites depending on which path served them.
+  if (jdRemote) {
+    if (!loc.active) return result;
+    const categories = cats.map(c => c.key !== "location" ? c : {
+      ...c, active: false, fill: 0, required: "Remote",
+    });
+    const stripped = rescoreBackendResult(result, cats, categories,
+      () => ({ locality: true }), "remote location strip");
+    if (!stripped) return result;
+    debugLog(`[SCOUT] location repair: remote JD — bucket removed | score ${result.score} → ${stripped.score}`);
+    return stripped;
+  }
+
+  if (loc.active) return result;                 // backend already resolved it
   if (!(jdState && candState)) return result;   // still unknown → stays out
 
   const fill = regionsMatch(jdState, candState) ? 1 : 0;
@@ -1855,31 +1956,16 @@ async function repairBackendLocation(result, jd_id, candidate) {
     required: formatRegion(jdState),
   });
 
-  // Guard: recomputing WITHOUT location must reproduce the backend's own number.
-  // If it doesn't, the two sides disagree on the formula — patching the score
-  // from here would be a guess, so leave the backend result untouched.
-  const before = compositeFromCategories(cats);
-  const after  = compositeFromCategories(categories);
-  if (before === null || after === null) return result;
-  const rebuilt = clampScore(calibrate(before));
-  if (Math.abs(rebuilt - result.score) > 1) {
-    console.warn(`[SCOUT] location repair: score formula mismatch (backend ${result.score}, local ${rebuilt}) — leaving the backend result as-is`);
-    return result;
-  }
-
-  const score = clampScore(calibrate(after));
-  const gates = result.gates ? { ...result.gates, locality: fill >= 1 } : result.gates;
-  const auto_schedule = gates
-    ? score >= 80 && !!gates.required_skills && !!gates.certifications
-      && !!gates.clearance && !!gates.locality
-    : !!result.auto_schedule && score >= 80;
+  const repaired = rescoreBackendResult(result, cats, categories,
+    () => ({ locality: fill >= 1 }), "location repair");
+  if (!repaired) return result;
   // The backend never resolved the location, so its rationale can't mention one.
   const locLine = locationSentence(jdRemote, jdState, candState, candidate.location);
   const rationale = [result.rationale, locLine].filter(Boolean).join(" ").trim();
 
-  debugLog(`[SCOUT] location repair: bucket restored (jd ${jdRemote ? "Remote" : jdState}`
-    + ` vs candidate ${candState || "?"}) | score ${result.score} → ${score}`);
-  return { ...result, score, label: fitLabel(score), rationale, categories, gates, auto_schedule };
+  debugLog(`[SCOUT] location repair: bucket restored (jd ${jdState}`
+    + ` vs candidate ${candState || "?"}) | score ${result.score} → ${repaired.score}`);
+  return { ...repaired, rationale };
 }
 
 // Chip hygiene for backend results. The backend runs its own copy of this
@@ -1927,28 +2013,16 @@ function sanitizeCategorySkills(result) {
     return c.key === "preferred" ? { ...c, fill, active: total > 0 } : { ...c, fill };
   });
 
-  const before = compositeFromCategories(cats);
-  const after  = compositeFromCategories(categories);
-  if (before === null || after === null) return { ...result, categories };
-  const rebuilt = clampScore(calibrate(before));
-  if (Math.abs(rebuilt - result.score) > 1) {
-    console.warn(`[SCOUT] chip filter: score formula mismatch (backend ${result.score}, local ${rebuilt})`
-      + " — chips filtered, score left as-is");
-    return { ...result, categories };
-  }
-
-  const score = clampScore(calibrate(after));
+  // No required category → keep the backend's own gate verdict rather than
+  // fabricating a pass; only a recomputed required fill may change it.
   const reqCat = categories.find(c => c && c.key === "required");
-  const gates = result.gates
-    ? { ...result.gates, required_skills: !reqCat || reqCat.fill >= 1 }
-    : result.gates;
-  const auto_schedule = gates
-    ? score >= 80 && !!gates.required_skills && !!gates.certifications
-      && !!gates.clearance && !!gates.locality
-    : !!result.auto_schedule && score >= 80;
+  const rescored = rescoreBackendResult(result, cats, categories,
+    (g) => ({ required_skills: reqCat ? reqCat.fill >= 1 : !!g.required_skills }), "chip filter");
+  // Formula mismatch → chips filtered, score left as-is.
+  if (!rescored) return { ...result, categories };
 
-  debugLog(`[SCOUT] chip filter: ${dropped.length} chip(s) dropped | score ${result.score} → ${score}`);
-  return { ...result, score, label: fitLabel(score), categories, gates, auto_schedule };
+  debugLog(`[SCOUT] chip filter: ${dropped.length} chip(s) dropped | score ${result.score} → ${rescored.score}`);
+  return rescored;
 }
 
 // ── Score one candidate against one JD (backend-first, local fallback) ────────
@@ -2058,7 +2132,8 @@ async function scoreUncached(jd_id, scored, resume_text) {
     // The backend's location detection is weaker than this worker's — fold the
     // bucket back in when we can resolve it locally.
     const repaired = sanitizeCategorySkills(
-      await repairBackendLocation(backend, jd_id, scored));
+      await repairBackendExperience(
+        await repairBackendLocation(backend, jd_id, scored), jd_id, scored));
     // Which buckets are active after the repair — the breakdown card renders only
     // these, so a missing row (e.g. location) means neither side could resolve it.
     debugLog("[SCOUT] score source: backend | buckets:",

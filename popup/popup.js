@@ -235,6 +235,8 @@ function disableAddButtons() {
 let existingCandidate = null;   // { key, applicant_id, candidate_name, score }
 let existingCheckSeq = 0;       // discards replies for a JD/profile we've left
 let existingCheckedKey = '';    // key already looked up (or in flight) — skips repeats
+let existingRetryAt = 0;        // failed lookup: earliest time a re-render may retry it
+const EXISTING_RETRY_MS = 30_000;
 
 // Identity the lookup result belongs to — '' when no lookup applies (no JD,
 // not LinkedIn, nothing to match on). Email is a query hint, not part of it,
@@ -257,8 +259,11 @@ function currentExisting() {
 function checkExisting(force = false) {
   const key = existingKey();
   if (!key) return;
-  if (!force && key === existingCheckedKey) return;
+  // Same key: skip unless a failed lookup's back-off has elapsed, so a backend
+  // that keeps failing isn't hit with CHECK_CANDIDATE on every render.
+  if (!force && key === existingCheckedKey && !(existingRetryAt && Date.now() >= existingRetryAt)) return;
   existingCheckedKey = key;
+  existingRetryAt = 0;
   const seq = ++existingCheckSeq;
   const payload = {
     job_id: selectedJd,
@@ -268,7 +273,7 @@ function checkExisting(force = false) {
   chrome.runtime.sendMessage({ type: 'CHECK_CANDIDATE', payload }, (res) => {
     void chrome.runtime.lastError;               // no reply → treat as "not found"
     if (seq !== existingCheckSeq || key !== existingKey()) return;
-    if (!res?.ok) { existingCheckedKey = ''; return; } // lookup failed — keep Add, allow a retry
+    if (!res?.ok) { existingRetryAt = Date.now() + EXISTING_RETRY_MS; return; } // failed — keep Add, retry after back-off
     existingCandidate = res.exists
       ? { key, applicant_id: res.applicant_id, candidate_name: res.candidate_name, score: res.score }
       : null;
@@ -1411,10 +1416,10 @@ function renderBreakdown(categories) {
     const pct = Math.round((c.fill || 0) * 100);
     const tone = pct >= 100 ? 'excellent' : pct >= 60 ? 'good' : pct >= 30 ? 'fair' : 'poor';
     let detail = '';
-    if (c.key === 'clearance' || c.key === 'education' || c.key === 'experience') {
-      detail = `<span class="cat-detail">${escapeHtml(c.detected)} vs ${escapeHtml(c.required)}</span>`;
-    } else if (c.key === 'location') {
-      detail = `<span class="cat-detail">${escapeHtml(c.detected)} vs ${escapeHtml(c.required)}</span>`;
+    if (c.key === 'clearance' || c.key === 'education' || c.key === 'experience' || c.key === 'location') {
+      // Backend categories may omit detected/required — never render "undefined".
+      const req = c.required ?? (c.key === 'location' ? 'Any' : 'None');
+      detail = `<span class="cat-detail">${escapeHtml(c.detected ?? 'Unknown')} vs ${escapeHtml(req)}</span>`;
     } else {
       const m = (c.matched || []).length, t = m + (c.missing || []).length;
       detail = `<span class="cat-detail">${m}/${t}</span>`;
