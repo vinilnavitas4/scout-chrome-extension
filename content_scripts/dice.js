@@ -215,7 +215,7 @@ async function fetchResumePdf() {
         if (r && r.ok) {
           out = r.text || '';
           if (r.links) links += ' ' + r.links;
-          console.log(`[SCOUT] résumé parsed via offscreen: ${out.length} chars, ${r.pages} pages`);
+          scoutLog(`[SCOUT] résumé parsed via offscreen: ${out.length} chars, ${r.pages} pages`);
         } else {
           console.warn('[SCOUT] offscreen PDF parse failed:', r && r.error, '— byte-scan + DOM only');
         }
@@ -225,7 +225,7 @@ async function fetchResumePdf() {
     }
 
     const text = (out + ' ' + links).replace(/\s+/g, ' ').trim();
-    console.log(`[SCOUT] résumé via PDF fetch: ${out.length} text chars, ${b64.length} b64, links="${links.trim()}", email=${realEmailFrom(text)||'∅'}, phone=${phoneFrom(text)||'∅'} from ${url}`);
+    scoutLog(`[SCOUT] résumé via PDF fetch: ${out.length} text chars, ${b64.length} b64, links=${links.trim() ? 'yes' : 'none'}, email=${realEmailFrom(text) ? 'found' : 'none'}, phone=${phoneFrom(text) ? 'found' : 'none'}`);
     return { text, b64, mime };
   } catch (e) {
     console.warn('[SCOUT] résumé PDF parse failed:', e.message);
@@ -425,8 +425,8 @@ function calcExperienceYears(experience) {
   const fullTime = all.filter(e => !NON_FULLTIME_TITLE_RE.test(e && e.title || ''));
   const skipped = all.filter(e => NON_FULLTIME_TITLE_RE.test(e && e.title || ''));
   if (skipped.length) {
-    console.log(`[SCOUT] experience_years: skipped ${skipped.length} non-full-time role(s): ` +
-      skipped.map(e => e.title).join(', '));
+    scoutLog(`[SCOUT] experience_years: skipped ${skipped.length} non-full-time role(s): ` +
+      skipped.map(e => e.employmentType || 'no employment tag').join(', '));
   }
   const ranges = fullTime.map(e => parseRange(e.dates)).filter(Boolean).sort((a, b) => a[0] - b[0]);
   if (!ranges.length) return all.length && !fullTime.length ? 0 : null;
@@ -493,7 +493,7 @@ function extractProfile(resumeOverride) {
   // part-time roles, so it is only kept when no history date parses.
   const computedYears = calcExperienceYears(experience);
   if (computedYears != null) {
-    console.log(`[SCOUT] experience_years: ${computedYears} full-time (Dice reported ${experience_years})`);
+    scoutLog(`[SCOUT] experience_years: ${computedYears} full-time (Dice reported ${experience_years})`);
     experience_years = computedYears;
   }
 
@@ -599,7 +599,7 @@ async function loadResume(maxMs = 15000) {
   }
   const scroller = sec.querySelector('.overflow-auto');
   if (scroller) scroller.scrollTop = 0;
-  console.log(`[SCOUT] Dice résumé loaded: ${(resumeText() || '').length} chars, ` +
+  scoutLog(`[SCOUT] Dice résumé loaded: ${(resumeText() || '').length} chars, ` +
     `${sec.querySelectorAll('.react-pdf__Page').length} pages, ${Date.now() - start}ms`);
 }
 
@@ -622,7 +622,7 @@ function runExtraction(force = false) {
       profile.resumeMime = resumePdfMeta.mime || 'application/pdf';
       profile.resumeName = `${(profile.name || 'candidate').replace(/\s+/g, '_')}_Resume.pdf`;
     }
-    console.log('[SCOUT] Dice parsed:', profile);
+    scoutLog(`[SCOUT] Dice parsed: ${scoutProfileSummary(profile)}`);
     chrome.storage.session.set({ scout_candidate: profile });
     requestPanelOpen();
     // The PDF can finish rendering AFTER this first read (slow network / late
@@ -673,7 +673,7 @@ async function watchResume(profile, id) {
       }
       chrome.storage.session.set({ scout_candidate: profile });
       chrome.runtime.sendMessage({ type: 'DICE_PROFILE_UPDATED', profile }, () => void chrome.runtime.lastError);
-      console.log(`[SCOUT] Dice résumé updated: ${text.length} chars, ${skills.length} skills`);
+      scoutLog(`[SCOUT] Dice résumé updated: ${text.length} chars, ${skills.length} skills`);
     }
   }
   // Extraction finished — reading the résumé scrolled the page (and the résumé
