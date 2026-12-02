@@ -2633,16 +2633,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // ── CHECK_CANDIDATE — is this profile already on the selected job in SCOUT? ─
   // POST, not GET: email and profile URL are PII and must stay out of query
-  // strings. A backend without the route (404), or one still serving only the
-  // old GET lookup (405), reads as "not there", so the panel falls back to the
-  // plain Add flow.
+  // strings. A backend still serving only the old GET lookup (405) is asked
+  // that way instead; one without the route at all (404) reads as "not there",
+  // so the panel falls back to the plain Add flow.
   if (type === "CHECK_CANDIDATE") {
     (async () => {
       try {
         const { job_id, profile_url, email } = payload || {};
-        const d = await scoutGetJson("/api/scout/candidates/lookup", {
-          body: { job_id: job_id || "", profile_url: profile_url || "", email: email || "" },
-        });
+        const q = { job_id: job_id || "", profile_url: profile_url || "", email: email || "" };
+        let d;
+        try {
+          d = await scoutGetJson("/api/scout/candidates/lookup", { body: q });
+        } catch (e) {
+          // Backend predating the POST route: use its GET lookup rather than
+          // reporting "not there" and offering a duplicate Add.
+          if (!/HTTP 405\b/.test(e.message)) throw e;
+          d = await scoutGetJson(`/api/scout/candidates/lookup?${new URLSearchParams(q)}`);
+        }
         sendResponse({ ok: true, exists: !!d.exists, applicant_id: d.applicant_id || "",
                        candidate_name: d.candidate_name || "", score: d.score ?? null });
       } catch (e) {
@@ -2660,12 +2667,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const ctrl  = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), ADD_TIMEOUT_MS);
       try {
-        const { job_id, applicant_id, score } = payload || {};
+        const { job_id, applicant_id, score, score_label, rationale, score_categories } = payload || {};
         const r = await fetch(`${BASE_URL}/api/scout/candidates/score`, {
           method:  "POST",
           headers: scoutHeaders(),
           signal:  ctrl.signal,
-          body:    JSON.stringify({ job_id, applicant_id, score }),
+          body:    JSON.stringify({ job_id, applicant_id, score, score_label, rationale, score_categories }),
         });
         const text = await r.text();
         let data = {};

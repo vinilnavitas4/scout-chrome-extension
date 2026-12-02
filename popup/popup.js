@@ -297,7 +297,9 @@ updateScoreBtn.addEventListener('click', () => {
   updateScoreBtn.disabled = true;
   showAddStatus('Updating score in SCOUT…', 'loading');
   chrome.runtime.sendMessage(
-    { type: 'UPDATE_SCORE', payload: { job_id: selectedJd, applicant_id: ex.applicant_id, score } },
+    { type: 'UPDATE_SCORE', payload: { job_id: selectedJd, applicant_id: ex.applicant_id, score,
+        score_label: currentScore?.label, rationale: currentScore?.rationale,
+        score_categories: currentScore?.categories || undefined } },
     (res) => {
       if (chrome.runtime.lastError && !res) {
         res = { ok: false, error: `Update interrupted (${chrome.runtime.lastError.message}) — check the SCOUT dashboard.` };
