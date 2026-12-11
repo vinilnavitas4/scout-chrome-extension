@@ -26,7 +26,6 @@ const scoreNumber = document.getElementById('score-number');
 const scoreLabel = document.getElementById('score-label');
 const scoreRationale = document.getElementById('score-rationale');
 const scoreBreakdown = document.getElementById('score-breakdown');
-const skillLists = document.getElementById('skill-lists');
 const addBtn = document.getElementById('add-btn');
 const overrideBtn = document.getElementById('override-btn');
 const updateScoreBtn = document.getElementById('update-score-btn');
@@ -35,7 +34,7 @@ const noteText = document.getElementById('note-text');
 const noteError = document.getElementById('note-error');
 const noteCancel = document.getElementById('note-cancel');
 const noteConfirm = document.getElementById('note-confirm');
-const jazzhrBtn = document.getElementById('jazzhr-btn');
+const scoutBtn  = document.getElementById('scout-btn');
 const statusEl = document.getElementById('status');
 const addStatusEl = document.getElementById('add-status');
 const resumeUpload = document.getElementById('resume-upload');
@@ -87,7 +86,21 @@ profileEmail.addEventListener('input', () => {
   if (!candidate) return;
   candidate.email = profileEmail.value.trim() || foundEmail;
   saveLastProfile();
+  recheckExistingSoon();
 });
+
+// A typed email can reveal the candidate is already on the job in SCOUT:
+// re-ask once typing pauses. Half-typed emails are skipped — they can't match.
+// The cached index answers on the keystroke; the server is asked once typing pauses.
+let recheckTimer = 0;
+function recheckExistingSoon() {
+  clearTimeout(recheckTimer);
+  const email = effectiveEmail();
+  if (email && !EMAIL_RE.test(email)) return;
+  const key = existingKey();
+  if (key) matchLocal(key, { job_id: selectedJd, profile_url: linkedinUrl() || candidate.profileUrl || '', email });
+  recheckTimer = setTimeout(() => checkExisting(), 600);
+}
 
 profileEmail.addEventListener('blur', () => {
   emailTouched = true;
@@ -194,6 +207,7 @@ findEmailBtn.addEventListener('click', () => {
     if (data?.email || data?.phone) saveLastProfile();
 
     validateEmail(emailTouched);  // unlocks Add and hides the button once an email is in
+    if (data?.email) checkExisting();   // the found email may match a SCOUT candidate
     if (!data?.email) {
       const key = res?.ok ? (data?.status || 'not_found') : (res?.code || '');
       findEmailStatus.textContent = FIND_EMAIL_MESSAGES[key]
@@ -232,7 +246,7 @@ function disableAddButtons() {
 // After a LinkedIn profile is scored, SCOUT is asked whether that profile is
 // already on the selected job. If it is, "Update score" replaces "Add" and
 // writes only the new fit score to that one candidate row.
-let existingCandidate = null;   // { key, applicant_id, candidate_name, score }
+let existingCandidate = null;   // { key, applicant_id, candidate_name, score, scout_url }
 let existingCheckSeq = 0;       // discards replies for a JD/profile we've left
 let existingCheckedKey = '';    // key already looked up (or in flight) — skips repeats
 let existingRetryAt = 0;        // failed lookup: earliest time a re-render may retry it
@@ -259,27 +273,69 @@ function currentExisting() {
 function checkExisting(force = false) {
   const key = existingKey();
   if (!key) return;
-  // Same key: skip unless a failed lookup's back-off has elapsed, so a backend
-  // that keeps failing isn't hit with CHECK_CANDIDATE on every render.
-  if (!force && key === existingCheckedKey && !(existingRetryAt && Date.now() >= existingRetryAt)) return;
-  existingCheckedKey = key;
+  const email = effectiveEmail();
+  // Email is a match hint: a newly typed one must re-ask SCOUT (the candidate
+  // may be on the job under that email), so it's in the "already asked" key
+  // even though it's not in existingKey().
+  const asked = `${key}|${email.toLowerCase()}`;
+  // Same question: skip unless a failed lookup's back-off has elapsed, so a
+  // backend that keeps failing isn't hit with CHECK_CANDIDATE on every render.
+  if (!force && asked === existingCheckedKey && !(existingRetryAt && Date.now() >= existingRetryAt)) return;
+  existingCheckedKey = asked;
   existingRetryAt = 0;
   const seq = ++existingCheckSeq;
   const payload = {
     job_id: selectedJd,
     profile_url: linkedinUrl() || candidate.profileUrl || '',
-    email: effectiveEmail(),
+    email,
   };
+  // Instant answer from the cached per-job index; the slow server lookup
+  // below then confirms or corrects it.
+  matchLocal(key, payload, seq);
   chrome.runtime.sendMessage({ type: 'CHECK_CANDIDATE', payload }, (res) => {
     void chrome.runtime.lastError;               // no reply → treat as "not found"
     if (seq !== existingCheckSeq || key !== existingKey()) return;
-    if (!res?.ok) { existingRetryAt = Date.now() + EXISTING_RETRY_MS; return; } // failed — keep Add, retry after back-off
-    existingCandidate = res.exists
-      ? { key, applicant_id: res.applicant_id, candidate_name: res.candidate_name, score: res.score }
-      : null;
-    updateAddButton();
-    if (existingCandidate && scoreReady) showExistingNote(existingCandidate);
+    if (!res?.ok) {                              // failed — keep Add, retry after back-off
+      existingRetryAt = Date.now() + EXISTING_RETRY_MS;
+      // An unconfirmed index hit has no id, so Update/View can't work: show Add again.
+      if (existingCandidate?.key === key && !existingCandidate.applicant_id) applyExisting(key, null);
+      return;
+    }
+    existingServerSeq = seq;
+    const wasExisting = !!existingCandidate;
+    applyExisting(key, res.exists ? res : null);
+    if (wasExisting && !existingCandidate) addStatusEl.classList.remove('show');  // index was stale
   });
+}
+
+let existingServerSeq = 0;   // newest lookup the server answered — a later local reply can't override it
+
+// Local index match. Only a hit is applied: a miss leaves Add showing, which
+// is already the default. `seq` (from checkExisting) drops replies that a
+// newer lookup or the server's own answer has overtaken.
+function matchLocal(key, payload, seq) {
+  chrome.runtime.sendMessage({ type: 'MATCH_LOCAL', payload }, (res) => {
+    void chrome.runtime.lastError;
+    if (!res?.exists || key !== existingKey()) return;
+    if (seq != null && (seq !== existingCheckSeq || existingServerSeq >= seq)) return;
+    if (seq == null && (payload.email || '') !== effectiveEmail()) return;   // typed on since
+    applyExisting(key, res);
+  });
+}
+
+function applyExisting(key, res) {
+  existingCandidate = res
+    ? { key, applicant_id: res.applicant_id, candidate_name: res.candidate_name || '', score: res.score ?? null,
+        scout_url: res.scout_url || '' }
+    : null;
+  updateAddButton();
+  if (existingCandidate && scoreReady) showExistingNote(existingCandidate);
+}
+
+// Warm the selected job's index so the first profile scored on it matches instantly.
+function prefetchMatchIndex() {
+  if (selectedJd) chrome.runtime.sendMessage({ type: 'PREFETCH_MATCH_INDEX', payload: { job_id: selectedJd } })
+    .catch(() => {});
 }
 
 // Quiet note under the buttons — no scroll, unlike showAddStatus.
@@ -292,7 +348,7 @@ function showExistingNote(ex) {
 updateScoreBtn.addEventListener('click', () => {
   const ex = currentExisting();
   const score = Number(currentScore?.score);
-  if (!ex || !scoreReady || !Number.isFinite(score)) return;
+  if (!ex?.applicant_id || !scoreReady || !Number.isFinite(score)) return;
   const key = ex.key;
   updateScoreBtn.disabled = true;
   showAddStatus('Updating score in SCOUT…', 'loading');
@@ -332,16 +388,21 @@ function updateAddButton() {
   if (ex) {
     addBtn.style.display = 'none';
     overrideBtn.style.display = 'none';
+    if (ex.scout_url) scoutBtn.href = ex.scout_url;
+    scoutBtn.style.display = ex.scout_url ? 'flex' : 'none';
     if (updateScoreBtn.classList.contains('btn-success')) return;
     const s = Number(currentScore?.score);
     const same = Number.isFinite(s) && ex.score != null && Number(ex.score) === s;
-    updateScoreBtn.disabled = !(scoreReady && Number.isFinite(s)) || same;
+    // A cached-index hit has no applicant id until the SCOUT lookup answers.
+    updateScoreBtn.disabled = !(scoreReady && Number.isFinite(s)) || same || !ex.applicant_id;
     updateScoreBtn.textContent = same ? 'Score up to date' : 'Update score';
-    updateScoreBtn.title = same ? `SCOUT already has score ${s} for this candidate.` : '';
+    updateScoreBtn.title = same ? `SCOUT already has score ${s} for this candidate.`
+                         : (!ex.applicant_id ? 'Confirming with SCOUT…' : '');
     return;
   }
   addBtn.style.display = '';
-  if (addBtn.classList.contains('btn-success')) return;
+  if (addBtn.classList.contains('btn-success')) return;   // keeps the just-added "View in SCOUT"
+  scoutBtn.style.display = 'none';                        // left an already-added candidate
   const emailBad = emailProblem();
   const lowScore = scoreProblem();
   const problem = emailBad || lowScore;
@@ -351,7 +412,7 @@ function updateAddButton() {
   // in the form, so say it on the button — a disabled button never gets a click
   // to surface a status line, and its tooltip needs a hover to find.
   addBtn.textContent = lowScore ? `Score below ${MIN_ADD_SCORE} — can't add`
-                                : (isInternalJob() ? 'Add to SCOUT' : 'Add to JazzHR');
+                                : 'Add to SCOUT';
 
   // The override button appears only when the score is the sole thing in the
   // way — a missing/invalid email still has to be fixed in the form first.
@@ -691,7 +752,7 @@ function startScan(tabId, scriptFile, force = false) {
 
   profileCard.classList.remove('show');
   scoreCard.classList.remove('show');
-  jazzhrBtn.style.display = 'none';
+  scoutBtn.style.display = 'none';
   resetAddButton();
   disableAddButtons();
 
@@ -881,7 +942,7 @@ function adoptCachedProfile(hit) {
   scoreVersion++;
 
   scoreCard.classList.remove('show');
-  jazzhrBtn.style.display = 'none';
+  scoutBtn.style.display = 'none';
   resetAddButton();
 
   applyCachedExtras(hit);
@@ -1184,6 +1245,7 @@ function applyJobs(jobs, preserveId, quiet = false) {
     if (jdOptionById(keep)) {
       selectedJd = keep;
       selectedJdTitle = jdOptionById(keep).title;
+      prefetchMatchIndex();
     } else if (!quiet) {
       // JD no longer exists on the backend — clear stale selection
       selectedJd = null;
@@ -1300,6 +1362,7 @@ function applyJdSelection(jdId) {
 
   selectedJd = jdId;
   selectedJdTitle = jdOptionById(jdId)?.title || jdId;
+  prefetchMatchIndex();
   scoreCard.classList.remove('show');
   scoreReady = false;
   disableAddButtons();
@@ -1352,7 +1415,6 @@ function requestScore(jdId) {
   scoreCard.classList.remove('show');
   // Wipe the previous JD's breakdown so nothing stale shows during the re-score.
   if (scoreBreakdown) scoreBreakdown.innerHTML = '';
-  if (skillLists) skillLists.innerHTML = '';
   showStatus(modelReady ? 'Matching profile to JD…' : 'Loading AI model (first time only)…', 'loading');
   // Ask SCOUT "already on this job?" in parallel with scoring, not after it.
   checkExisting();
@@ -1389,7 +1451,6 @@ function renderScore(data, updated = false) {
   scoreCircle.style.setProperty('--pct', Math.max(0, Math.min(100, Number(score) || 0)));
 
   renderBreakdown(data.categories);
-  renderSkillLists(data.categories);
 
   scoreCard.classList.add('show');
   resumeUpload.style.display = 'block';
@@ -1401,41 +1462,41 @@ function renderScore(data, updated = false) {
   checkExisting();
 }
 
-// Doc §3.4 — per-category breakdown: weight, sub-score, points earned, and a fill
-// bar. Only the categories the JD actually specifies are shown (others renormalized
-// out).
+// Doc §3.4 — per-category breakdown, mirroring the dashboard's ScoreBreakdown
+// (scout-service CandidateDetail.tsx). Only the categories the JD actually specifies
+// are shown.
 function renderBreakdown(categories) {
   if (!scoreBreakdown) return;
   if (!categories || !categories.length) { scoreBreakdown.innerHTML = ''; return; }
 
-  const active = categories.filter(c => c.active);
-  // `weight` is the raw rubric weight (35/15/20/15/15); the score renormalizes over
-  // the active buckets only, so the points shown must do the same to add up to the
-  // number in the ring.
+  const isSkill = c => c.key === 'required' || c.key === 'preferred';
+  const active = categories.filter(c => c.active && isSkill(c));
+  // Only the skill buckets carry weight (required 50 / preferred 50, or required
+  // 100 when the JD lists no preferred skills). Points are shown as a share of the
+  // active skill weights, so old backends sending 35/15 still add up to the ring.
   const totalWeight = active.reduce((s, c) => s + (c.weight || 0), 0) || 1;
 
   const rows = active.map(c => {
     const pct = Math.round((c.fill || 0) * 100);
     const tone = pct >= 100 ? 'excellent' : pct >= 60 ? 'good' : pct >= 30 ? 'fair' : 'poor';
-    let detail = '';
-    if (c.key === 'clearance' || c.key === 'education' || c.key === 'experience' || c.key === 'location') {
-      // Backend categories may omit detected/required — never render "undefined".
-      const req = c.required ?? (c.key === 'location' ? 'Any' : 'None');
-      detail = `<span class="cat-detail">${escapeHtml(c.detected ?? 'Unknown')} vs ${escapeHtml(req)}</span>`;
-    } else {
-      const m = (c.matched || []).length, t = m + (c.missing || []).length;
-      detail = `<span class="cat-detail">${m}/${t}</span>`;
-    }
+    const m = (c.matched || []).length, t = m + (c.missing || []).length;
+    const detail = `<span class="cat-detail">${m}/${t}</span>`;
     // Points this category put into the 100-point total, out of the most it could.
     // Round each column off the true renormalized share (maxRaw), never off an
     // already-rounded value — double-rounding drifts the earned total off the ring.
     const maxRaw = ((c.weight || 0) / totalWeight) * 100;
     const maxPoints = Math.round(maxRaw);
     const points = Math.round(maxRaw * (c.fill || 0));
+    const chips = (c.matched || []).map(s => `<span class="skill-chip matched">${escapeHtml(s)}</span>`).join('') +
+      (c.missing || []).map(s => `<span class="skill-chip missing" title="Missing">${escapeHtml(s)}</span>`).join('');
+    // Native <details> toggles without a listener; CSS swaps Show/Hide text.
+    const skills = chips
+      ? `<details class="cat-skills"><summary><span class="show">Show skills</span><span class="hide">Hide skills</span></summary><div class="skill-chips">${chips}</div></details>`
+      : '';
     return `
       <div class="cat-row">
         <div class="cat-head">
-          <span class="cat-name">${escapeHtml(c.name)} <span class="cat-weight">${c.weight}%</span></span>
+          <span class="cat-name">${escapeHtml(c.name)}</span>
           <span class="cat-score ${tone}">${pct}%</span>
         </div>
         <div class="cat-bar"><div class="cat-bar-fill ${tone}" style="width:${pct}%"></div></div>
@@ -1443,78 +1504,45 @@ function renderBreakdown(categories) {
           <span class="cat-points ${tone}">${points}<span class="cat-points-max">/${maxPoints} pts</span></span>
           ${detail}
         </div>
+        ${skills}
       </div>`;
-  }).join('') + renderSkippedRows(categories);
+  }).join('');
+
+  // Non-skill checks: pass/fail, no points. Same verdicts as the dashboard.
+  const checks = categories.filter(c => c.active && !isSkill(c));
+  const checkRows = checks.map(c => {
+    const certs = c.key === 'certifications';
+    // Certifications can be partly met (some groups held); the rest are all-or-nothing.
+    const held = certs && c.detected && c.detected !== 'None' ? c.detected.split(', ') : [];
+    const total = held.length + (c.missing || []).length;
+    // `match` is missing on old backends, so fall back to fill.
+    const match = c.match ?? (c.fill || 0) >= 1;
+    const [tone, icon, verdict] = match ? ['excellent', '✓', 'Meets']
+      : held.length ? ['fair', '!', `${held.length} of ${total}`]
+      : ['poor', '✕', 'Missing'];
+    const foot = certs
+      ? [held.length ? `Has ${held.join(', ')}` : 'Has none',
+         (c.missing || []).length ? `Missing ${c.missing.join(', ')}` : ''].filter(Boolean).join(' · ')
+      : `${c.detected ?? 'Unknown'} · needs ${c.required ?? 'None'}`;
+    return `
+      <div class="cat-check">
+        <span class="cat-check-icon ${tone}" aria-hidden="true">${icon}</span>
+        <div class="cat-check-body">
+          <div class="cat-head">
+            <span class="cat-name">${escapeHtml(c.name)}</span>
+            <span class="cat-pill ${tone}">${verdict}</span>
+          </div>
+          <span class="cat-detail">${escapeHtml(foot)}</span>
+        </div>
+      </div>`;
+  }).join('');
+  const checksHtml = checkRows ? `<div class="cat-checks-head">Checks</div>${checkRows}` : '';
 
   // Collapsible so the score + rationale stay above the fold on short panels.
   scoreBreakdown.innerHTML =
     `<details class="report-section" open>` +
     `<summary class="report-summary">Category Breakdown</summary>` +
-    `<div class="report-body">${rows}</div>` +
-    `</details>`;
-}
-
-// A bucket the scorer left out (unstated on the JD, or undetectable on the profile)
-// is renormalized away — it neither helps nor hurts the score. Silently omitting the
-// row reads as a bug ("why is there no Location?"), so the row is still drawn, muted,
-// with the reason it wasn't scored. Location is the one that goes missing in practice;
-// clearance/education are only skipped when the JD plainly never mentions them.
-function renderSkippedRows(categories) {
-  const loc = (categories || []).find(c => c.key === 'location');
-  if (!loc || loc.active) return '';
-
-  const jdLoc = (loc.required || '').trim();          // 'Any' when the JD stated none
-  const candLoc = (loc.detected || '').trim();        // 'Unknown' when the profile had none
-  const jdKnown = jdLoc && jdLoc !== 'Any';
-  const candKnown = candLoc && candLoc !== 'Unknown';
-
-  let why;
-  if (jdLoc === 'Remote') why = 'remote role — location not a constraint';
-  else if (!jdKnown && !candKnown) why = 'no location on the job or the profile';
-  else if (!jdKnown) why = `job location not specified (profile: ${candLoc})`;
-  else why = `profile location not recognized (job: ${jdLoc})`;
-
-  return `
-    <div class="cat-row skipped">
-      <div class="cat-head">
-        <span class="cat-name">${escapeHtml(loc.name)} <span class="cat-weight">${loc.weight}%</span></span>
-        <span class="cat-score muted">Not scored</span>
-      </div>
-      <div class="cat-foot">
-        <span class="cat-points muted">0/0 pts</span>
-        <span class="cat-detail">${escapeHtml(why)}</span>
-      </div>
-    </div>`;
-}
-
-// Doc §3.4 — matched vs missing required + preferred skills as chips.
-function renderSkillLists(categories) {
-  if (!skillLists) return;
-  const cats = categories || [];
-  const req = cats.find(c => c.key === 'required');
-  if (!req) { skillLists.innerHTML = ''; return; }
-
-  const chip = (s, cls) => `<span class="skill-chip ${cls}">${escapeHtml(s)}</span>`;
-  const group = (label, chips) =>
-    chips ? `<div class="skill-group"><span class="skill-group-label">${label}</span><div class="skill-chips">${chips}</div></div>` : '';
-  const section = (cat) => {
-    const matched = (cat.matched || []).map(s => chip(s, 'matched')).join('');
-    const missing = (cat.missing || []).map(s => chip(s, 'missing')).join('');
-    return group('Matched', matched) + group('Missing', missing);
-  };
-
-  let html = `<div class="skill-section"><span class="skill-section-label">Required</span>${section(req)}</div>`;
-
-  // Preferred section — only when the JD actually lists preferred skills.
-  const pref = cats.find(c => c.key === 'preferred' && c.active &&
-    ((c.matched || []).length || (c.missing || []).length));
-  if (pref) {
-    html += `<div class="skill-section"><span class="skill-section-label">Preferred</span>${section(pref)}</div>`;
-  }
-  skillLists.innerHTML =
-    `<details class="report-section" open>` +
-    `<summary class="report-summary">Skills</summary>` +
-    `<div class="report-body">${html}</div>` +
+    `<div class="report-body">${rows}${checksHtml}</div>` +
     `</details>`;
 }
 
@@ -1738,8 +1766,8 @@ function submitCandidate(overrideNote = '') {
 
   addBtn.disabled = true;
   overrideBtn.disabled = true;
-  jazzhrBtn.style.display = 'none';
-  showAddStatus(isInternalJob() ? 'Adding to SCOUT…' : 'Adding to JazzHR…', 'loading');
+  scoutBtn.style.display = 'none';
+  showAddStatus('Adding to SCOUT…', 'loading');
 
   chrome.runtime.sendMessage({ type: 'ADD_CANDIDATE', payload }, (res) => {
     // Panel/SW channel dropped (SW restarted mid-request) — say so rather than
@@ -1749,20 +1777,22 @@ function submitCandidate(overrideNote = '') {
     }
     addStatusEl.classList.remove('show');
     if (res?.ok) {
-      addBtn.textContent = isInternalJob() ? 'Added to SCOUT ✓' : 'Added to JazzHR ✓';
+      // JazzHR jobs are also added to their JazzHR job server-side.
+      addBtn.textContent = 'Added to SCOUT ✓';
       addBtn.className = 'btn btn-success';
       addBtn.title = '';
       overrideBtn.style.display = 'none';   // the add already happened
       resumeUpload.style.display = 'none';
       existingCheckedKey = '';              // now on the job — a re-score must look it up again
-      if (res.jazzhr_url) {
-        jazzhrBtn.href = res.jazzhr_url;
-        jazzhrBtn.style.display = 'flex';
+      if (res.scout_url) {
+        scoutBtn.href = res.scout_url;
+        scoutBtn.style.display = 'flex';
       }
     } else if (/^duplicate_/.test(res?.code || '') && res.existing_applicant_id && existingKey()) {
       // Already on this job (lookup missed or raced) — offer Update score instead.
       existingCandidate = { key: existingKey(), applicant_id: res.existing_applicant_id,
-                            candidate_name: res.candidate_name || '', score: res.existing_score ?? null };
+                            candidate_name: res.candidate_name || '', score: res.existing_score ?? null,
+                            scout_url: res.scout_url || '' };
       updateAddButton();
       showAddStatus('Already in SCOUT for this job — use Update score to refresh the score.', 'info');
     } else {
@@ -1773,7 +1803,7 @@ function submitCandidate(overrideNote = '') {
 }
 
 function resetAddButton() {
-  addBtn.textContent = isInternalJob() ? 'Add to SCOUT' : 'Add to JazzHR';
+  addBtn.textContent = 'Add to SCOUT';
   addBtn.className = 'btn btn-primary';
   updateScoreBtn.className = 'btn btn-primary';
   updateAddButton();

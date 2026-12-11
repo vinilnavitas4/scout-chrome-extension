@@ -13,7 +13,14 @@ function debugLog(...args) {
 }
 const BASE_URL = USE_LOCAL_BACKEND
   ? "http://localhost:8010"
-  : "https://scout-service.wonderfulfield-ebc060c9.eastus.azurecontainerapps.io";
+  : "https://scout.navitastech.com";
+
+// The SCOUT app's page for one candidate on one job (CandidateDetail route).
+// applicant_id is SCOUT's row key from the add/lookup reply; '' when unknown.
+function scoutCandidateUrl(applicantId, jobId) {
+  if (!applicantId || !jobId) return "";
+  return `${BASE_URL}/public/scout/app/candidates/${encodeURIComponent(applicantId)}/${encodeURIComponent(jobId)}`;
+}
 
 // Shared secret for the Scout backend endpoints (extension has no Microsoft SSO token).
 // Sent as X-Scout-Key on every Scout API call. Must match SCOUT_API_KEY on the server.
@@ -82,6 +89,8 @@ function normalizeSkill(s) {
 // Canonicalize before comparing/embedding so these match deterministically.
 const SKILL_ALIASES = new Map([
   ["k8s", "kubernetes"],
+  ["content management system", "cms"],    // backend aliases both spellings too
+  ["content management systems", "cms"],
   ["fast api", "fastapi"],
   ["amazon web services", "aws"],
   ["google cloud platform", "gcp"],
@@ -216,7 +225,8 @@ const TOOL_KEYWORDS = [
   "Java","Python","JavaScript","TypeScript","React","Angular","Vue","Spring Boot","Node.js","Flask","Django","FastAPI",".NET","C#","C++","Go","Rust","GraphQL",
   "SQL","Power BI","Power Apps","Power Automate","SharePoint","DAX","Power Query","Spark","ETL","Kafka","dbt","Airflow","Databricks","Snowflake","Tableau","Looker","MongoDB","PostgreSQL","MySQL","Redis","Elasticsearch","Neo4j",
   "LLM","GPT","OpenAI","LangChain","TensorFlow","PyTorch","Scikit","RAG",
-  "Top Secret","TS/SCI","Secret clearance","FISMA","FedRAMP","NIST","DISA","STIGs",
+  // Clearance levels are not skills: detectClearance scores them on their own.
+  "FISMA","FedRAMP","NIST","DISA","STIGs",
   "REST","API","Microservices","Git","Maven","Hibernate","JUnit","Selenium","Agile","Scrum","Jira","ServiceNow","Salesforce","AEM",
   // Whatever the whitelist omits can only be caught by a cue-phrase enumeration
   // (JD) or a Skills section (résumé); a stack named in plain prose was dropped
@@ -236,13 +246,17 @@ const TOOL_KEYWORDS = [
   // keyword it only produced a permanent Missing chip.
   "OAuth","SAML","OIDC","Okta","Active Directory","Entra","Cognito","Vault","Zero Trust","SIEM",
   "Postman","Cypress","Playwright","TestNG","Cucumber","JMeter","Appium","Jasmine","Jest","Mocha",
-  "Confluence","Bitbucket","Kanban","Figma","Workday","SAP","Dynamics 365","Sitecore","WordPress","Snowpark"
+  "Confluence","Bitbucket","Kanban","Figma","Workday","SAP","Dynamics 365","Sitecore","WordPress","Drupal","CMS","Content Management System","Snowpark"
 ];
+// A named platform proves CMS experience (backend CMS_PLATFORMS); résumés rarely also write "CMS".
+const CMS_PLATFORMS = ["Drupal", "WordPress", "Sitecore"];
+// Gov text uses "CMS" for Centers for Medicare & Medicaid Services — not a skill there.
+const CMS_AGENCY_RE = /medicare|medicaid/i;
 
 // Short keywords that double as common English words — match case-sensitively
 // so "trusted" doesn't hit Rust, "go through" doesn't hit Go, etc.
 const CASE_SENSITIVE_KEYWORDS = new Set([
-  "Go","Rust","React","Spark","Helm","DAX","RAG","Secret clearance",
+  "Go","Rust","React","Spark","Helm","DAX","RAG",
   // Same trap in the widened list: "express shipping", "we sap morale",
   // "puppet regime", "off the rails", "bedrock of the team".
   // Only genuine English-word collisions belong here — a name that is never an
@@ -254,12 +268,15 @@ const CASE_SENSITIVE_KEYWORDS = new Set([
 
 // Whole-word keyword scan (allows trailing plural "s"/"es"). Substring scanning is
 // what caused "Rust"⊂"trusted", "Git"⊂"digital", "REST"⊂"Reston" false positives.
-function findKeywords(text) {
+// `context`: the whole document when `text` is a slice, so the agency check sees the intro.
+function findKeywords(text, context = "") {
   if (!text) return [];
+  const cmsAgency = CMS_AGENCY_RE.test(text) || CMS_AGENCY_RE.test(context);
   // Spaced variant "Fast API" is the same skill as the "FastAPI" keyword.
   text = text.replace(/\bFast\s+API\b/gi, "FastAPI");
   const found = [];
   for (const kw of TOOL_KEYWORDS) {
+    if (kw === "CMS" && cmsAgency) continue;
     const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(`(?<![A-Za-z0-9])${esc}(?:e?s)?(?![A-Za-z0-9+#])`, CASE_SENSITIVE_KEYWORDS.has(kw) ? "" : "i");
     if (re.test(text) && !found.includes(kw)) found.push(kw);
@@ -275,7 +292,7 @@ function findKeywords(text) {
 // only the Navitas phrasing meant the preferred section was never found on an
 // outside posting, so Preferred skills always came back empty.
 const JD_REQUIRED_HEADING_RE =
-  /What\s+You\s*'?\s*ll?\s*'?\s*(?:Need|Bring|Have|Do)|(?:Basic|Minimum|Required|Core)\s+Qualifications?|Required\s+(?:Skills?|Experience)|Requirements?|Qualifications?|Must[\s-]?Haves?|Skills?\s+(?:&|and)\s+(?:Experience|Qualifications?)|What\s+We\s*(?:'|\s)?re\s+Looking\s+For/i;
+  /What\s+You\s*'?\s*ll?\s*'?\s*(?:Need|Bring|Have|Do)|(?:Basic|Minimum|Required|Core)\s+Qualifications?|Required\s+(?:Skills?|Experience)|Requirements?|(?<!Preferred\s)(?<!Desired\s)Qualifications?|Must[\s-]?Haves?|Skills?\s+(?:&|and)\s+(?:Experience|Qualifications?)|What\s+We\s*(?:'|\s)?re\s+Looking\s+For/i;
 const JD_PREFERRED_HEADING_RE =
   /Set\s+Yourself\s+Apart|Preferred\s+(?:Qualifications?|Skills?|Experience)|Nice[\s-]?to[\s-]?Haves?|Good\s+to\s+Haves?|Bonus\s+Points?|Desired\s+(?:Skills?|Qualifications?|Experience)|Plus(?:s)?es\s*:/i;
 
@@ -298,9 +315,11 @@ function sliceSection(text, startRe) {
 
 // ── Clearance + location signals ──────────────────────────────────────────────
 // Clearance and geography are hard hiring constraints alongside skills, so the
-// scorer treats them as their own buckets (renormalized in, only when the JD
-// states them). detectClearance/detectState/detectRemote are mirrored verbatim
-// in score_endpoint.py and the scrapers so client and backend agree.
+// scorer reports them as their own match/no-match buckets (weight 0; clearance,
+// location and certifications drive the auto-schedule gates). detectClearance/
+// detectState/detectRemote mirror score_endpoint.py so client and backend agree.
+// The scrapers' own detectClearance predates the negation/obtainable/preferred
+// strips, so their `candidate.clearance` label is taken as already decided.
 
 // Clearance levels, ordered high→low. A higher clearance satisfies a lower
 // requirement (TS/SCI holder meets a Secret ask), so we rank rather than equate.
@@ -312,10 +331,86 @@ const CLEARANCE_LEVELS = [
   // Generic fallback — any mention of clearance/cleared without a named level.
   { rank: 1, label: "Clearance",    re: /\bclear(?:ance|ence|ances|ences)\b|\bcleared\b|\bclearable\b/i },
 ];
+// Text that states no clearance ("Clearance: N/A", "No clearance required") —
+// mirrors backend _NO_CLEARANCE_RE; else the generic pattern matches the word itself.
+const CLR_WORD = String.raw`(?:security\s+)?clear(?:ance|ence)`;
+const NO_CLR_PROSE = String.raw`no\s+${CLR_WORD}\s+(?:is\s+)?(?:required|needed)`;
+const NO_CLEARANCE_RE = new RegExp(
+  String.raw`\b${CLR_WORD}(?:\s+(?:required|requirement|level))?\s*[:\-–]\s*` +
+  String.raw`(?:${NO_CLR_PROSE}|n\s*/\s*a|na|none|nil|not\s+(?:required|applicable|needed)|no)\b` +
+  String.raw`|\b${NO_CLR_PROSE}\b` +
+  String.raw`|\b${CLR_WORD}\s+(?:is\s+)?not\s+(?:required|needed)\b`,
+  "gi");
+// A clearance someone else holds, or process knowledge ("screening cleared
+// candidates", "knowledge of clearance requirements") — mirrors backend _CLR_NOT_HELD_RE.
+// "hiring" only after "experience" & co., no "-ing" after "now/are/is/currently/we're":
+// "We are hiring TS/SCI cleared candidates" stays a requirement.
+const CLR_TERM = String.raw`(?:cleared|clearable|(?:security\s+)?clear(?:ance|ence)s?)`;
+const RECRUIT_VERB = String.raw`(?:recruit|hir|sourc|screen|plac|staff|submitt?|interview|vett?)`;
+const CLR_NOT_HELD_RE = new RegExp(
+  String.raw`(?:\b(?:experienced?|expertise|skilled|background|track\s+record)\s+(?:(?:in|with|of|at)\s+)?` +
+  String.raw`${RECRUIT_VERB}ing` +
+  String.raw`|(?<!\bnow\s)(?<!\bare\s)(?<!\bis\s)(?<!\bcurrently\s)(?<!'re\s)` +
+  String.raw`\b(?:recruit|sourc|screen|plac|staff|submitt?|interview|vett?)ing` +
+  String.raw`|\b${RECRUIT_VERB}ed)\b` +
+  String.raw`[^.\n;]{0,80}?\b${CLR_TERM}[^.\n;]{0,40}?` +
+  String.raw`\b(?:candidates|professionals|talent|resources|consultants|applicants|personnel)\b` +
+  String.raw`|\b(?:knowledge|understanding|familiarity|awareness)\s+(?:of|with)\b` +
+  String.raw`[^.\n;]{0,80}?\b${CLR_TERM}\s+` +
+  String.raw`(?:requirements?|process(?:es)?|procedures?|guidelines|polic(?:y|ies)|regulations)\b`,
+  "gi");
+
+// Any clearance mention; a named level takes its trailing "clearance" with it.
+const CLR_ANY = String.raw`(?:(?:ts\s*/?\s*sci|top\s+secret|secret|public\s+trust)` +
+  String.raw`(?:\s+(?:security\s+)?clear(?:ance|ence)s?)?|${CLR_TERM})`;
+// Not held now ("ability to obtain a clearance", "clearable", "TS/SCI eligible");
+// "must obtain and maintain" stays a requirement. Mirrors backend _CLR_OBTAINABLE_RE.
+const CLR_OBTAINABLE_RE = new RegExp(
+  String.raw`\b(?:ability|able|eligib(?:le|ility))\s+(?:to\s+)?(?:obtain|get|acquire|receive)\b` +
+  String.raw`[^.\n;]{0,60}?\b${CLR_ANY}` +
+  String.raw`|\beligib(?:le|ility)\s+for\b[^.\n;]{0,40}?\b${CLR_ANY}` +
+  // "TS/SCI eligible" only: "TS/SCI eligibility" is an adjudicated status, held / required.
+  String.raw`|(?<!\bactive\s)(?<!\bcurrent\s)(?<!\btop\s)\b${CLR_ANY}[\s-]+eligible\b(?!\s+to\s+start)|\bclearable\b`,
+  "gi");
+// Preferred, not required ("TS/SCI preferred", "a plus"): only the level right before
+// the preferred word (a comma, requirement word, other level, "and", "with" bar "with SCI"
+// stops it). Mirrors backend _CLR_PREFERRED_RE.
+const CLR_PREFERRED_RE = new RegExp(
+  String.raw`\b${CLR_ANY}(?:(?!\b(?:required|requires?|must|needed|mandatory|and|` +
+  String.raw`ts\s*/?\s*sci|top\s+secret|secret|public\s+trust)\b|\bwith\s+(?!sci\b))[^.\n;,:]){0,60}?` +
+  String.raw`\b(?:preferred|desired|desirable|(?:is\s+)?a\s+(?:big\s+)?plus|nice[\s-]+to[\s-]+have|optional)\b` +
+  String.raw`|\b(?:preferred|desired|nice[\s-]+to[\s-]+have)\s*[:\-–]?\s*(?:an?\s+)?(?:active\s+)?` +
+  CLR_ANY,
+  "gi");
+// A "Clearance:" field label: the value decides, the label word alone never
+// counts ("Clearance: Yes", "CLEARANCE: TS - Active" still do). Mirrors backend _CLR_HEADER_RE.
+const CLR_HEADER_RE = new RegExp(
+  String.raw`(?<!secret\s)(?<!sci\s)(?<!trust\s)(?<!security\s)` +   // "Secret clearance:" is a level
+  String.raw`\b${CLR_WORD}(?:\s+(?:required|requirement|level))?\s*:` +
+  String.raw`(?!(?:[^\n.;,]{0,30}?|[ \t]*\r?\n[ \t]*)\b(?:yes|y|required|mandatory|needed|necessary|active|current|interim|held|` +
+  String.raw`holds?|must\s+(?:hold|have))\b)` +   // value on the label's line, or starting the next
+  String.raw`|^[ \t]*${CLR_WORD}s?[ \t\r]*$`,     // a resume's "Clearance" heading on its own line
+  "gim");
+
+// Every CLEARANCE_LEVELS pattern needs one of these: skip the strip passes without one.
+const CLR_HINT_RE = /secret|sci\b|compartmented|public\s+trust|clear(?:ance|ence|ed|able)/i;
+
 function detectClearance(text) {
-  if (!text) return { rank: 0, label: "" };
+  if (!text || !CLR_HINT_RE.test(text)) return { rank: 0, label: "" };
+  for (const re of [NO_CLEARANCE_RE, CLR_NOT_HELD_RE, CLR_HEADER_RE, CLR_OBTAINABLE_RE, CLR_PREFERRED_RE])
+    text = text.replace(re, " ");
   for (const lvl of CLEARANCE_LEVELS) if (lvl.re.test(text)) return { rank: lvl.rank, label: lvl.label };
   return { rank: 0, label: "" };
+}
+
+// Words a clearance requirement is written with (mirrors backend
+// _CLEARANCE_WORDS_RE). A chip made only of these and naming a level is a
+// clearance, not a skill; "Secret Manager" keeps "manager".
+const CLEARANCE_WORDS_RE = /\b(?:active|current|interim|dod|us|u\.s\.|security|clearances?|cleared|top|secret|ts|sci|public|trust|polygraph|poly|full|scope|ci|lifestyle|with|and|or|required|eligib\w*|yes|needed|preferred|level|must|have|obtain|ability|to)\b|[/()+,&.:-]/gi;
+function isClearanceChip(s) {
+  // Names a level at all: not detectClearance, which drops "Secret clearance preferred".
+  const t = String(s).replace(NO_CLEARANCE_RE, " ");
+  return CLEARANCE_LEVELS.some(l => l.re.test(t)) && !String(s).replace(CLEARANCE_WORDS_RE, " ").trim();
 }
 
 const STATE_ABBRS = new Set([
@@ -1032,7 +1127,7 @@ function isPlausibleSkill(s) {
   if (s.length > 40) return false;
   if (!/[A-Za-z]/.test(s)) return false;                     // "5+" etc.
   // A name we already know is a skill by definition — the trait and hiring-
-  // condition filters below must never reach "Secret clearance" or "C#".
+  // condition filters below must never reach "FedRAMP" or "C#".
   if (knownSkills().has(canonicalSkill(s))) return true;
   if (isSoftSkill(s)) return false;
   if (NON_SKILL_RE.test(s)) return false;
@@ -1248,7 +1343,7 @@ function parseRequirements(description) {
 
   // Required = allow-list keyword hits ∪ mined enumeration skills. Fall back to
   // the whole description if the "Need" section yielded nothing.
-  let required_skills = findKeywords(needSection);
+  let required_skills = findKeywords(needSection, text);
   if (required_skills.length === 0) required_skills = findKeywords(text);
   required_skills = dedupeBy(
     [...required_skills, ...extractListedSkills(needSection)],
@@ -1256,7 +1351,7 @@ function parseRequirements(description) {
   );
 
   const preferredRaw = dedupeBy(
-    [...findKeywords(preferredSection), ...extractListedSkills(preferredSection)],
+    [...findKeywords(preferredSection, text), ...extractListedSkills(preferredSection)],
     s => canonicalSkill(s)
   );
   const reqCanon = new Set(required_skills.map(canonicalSkill));
@@ -1311,8 +1406,8 @@ function calibrate(raw) {
   const { k, x0 } = CALIBRATION;
   return 100 / (1 + Math.exp(-k * (raw - x0)));
 }
-// Never show a 0 or a 100 — the rubric can't prove either end.
-function clampScore(raw) { return Math.min(Math.max(Math.round(raw), 5), 99); }
+// The real 0-100 match: no floor, no cap (mirrors backend compute_score).
+function clampScore(raw) { return Math.round(raw); }
 function fitLabel(score) {
   if (score >= 80) return "Excellent Fit";
   if (score >= 65) return "Good Fit";
@@ -1531,7 +1626,11 @@ function makeTextMatcher(rawText) {
 }
 
 async function computeScore(requirements, jobTitle, candidate, resumeText = "") {
-  const { required_skills, preferred_skills, required_years } = requirements;
+  // A clearance ("Top Secret") is scored by the Clearance check, never as a
+  // skill chip (mirrors backend compute_score); cached requirements may carry one.
+  const { required_years } = requirements;
+  const required_skills  = requirements.required_skills.filter(s => !isClearanceChip(s));
+  const preferred_skills = requirements.preferred_skills.filter(s => !isClearanceChip(s));
   const cSkills  = candidate.skills || [];
   // null = years unknown (bucket stays out); 0 = genuinely none (full penalty).
   // `|| 0` used to merge the two, so a fresh grad skipped the experience bucket.
@@ -1591,7 +1690,8 @@ async function computeScore(requirements, jobTitle, candidate, resumeText = "") 
       // the score across devices.
       const cv = vecMap.get(cn);
       return tv && cv && cosine(tv, cv) >= SIM_ACCEPT;
-    }) || textHas(target); // skill written up in experience bullets / résumé text
+    }) || textHas(target) // skill written up in experience bullets / résumé text
+      || (tn === "cms" && CMS_PLATFORMS.some(isMatch));
   }
 
   const matchedReq  = required_skills.filter(isMatch);
@@ -1625,13 +1725,16 @@ async function computeScore(requirements, jobTitle, candidate, resumeText = "") 
   // or exceeds → full credit; holds a lower clearance → half (still investable);
   // none → zero. A JD with no clearance ask leaves this bucket out entirely.
   const reqClr  = requirements.required_clearance || { rank: 0, label: "" };
-  const candClr = detectClearance([
-    candidate.clearance,
+  const fromText = detectClearance([
     candidate.title,   // headline often states the clearance, e.g. "Java Developer | TS/SCI"
     candidate.about,
     (candidate.certifications || []).map(c => `${c.name || ""} ${c.issuer || ""}`).join("\n"),
     (candidate.experience || []).map(e => e && e.description).filter(Boolean).join("\n"),
   ].filter(Boolean).join("\n"));
+  // The scraper's label is a level it already detected; the heading strip would
+  // eat a bare "Clearance", so match it against the levels directly.
+  const lbl = candidate.clearance && CLEARANCE_LEVELS.find(l => l.re.test(candidate.clearance));
+  const candClr = lbl && lbl.rank > fromText.rank ? { rank: lbl.rank, label: lbl.label } : fromText;
   const clearanceActive = reqClr.rank > 0;
   // "Clearance" is the generic fallback label — candidate stated they hold a
   // clearance but not which level. Treat that as meeting a named requirement
@@ -1671,66 +1774,32 @@ async function computeScore(requirements, jobTitle, candidate, resumeText = "") 
     if (held) candEdu = held;
   }
 
-  // Location bucket — active only when the JD names a place and the candidate's
-  // region is known: same region → full, different → zero. A remote JD leaves
-  // the bucket out entirely — it used to count as full credit for everyone,
-  // which added free points and lifted people missing required skills past 70.
-  // Unknown either side → bucket stays out (no penalty for missing data).
+  // Location bucket — active when the JD is remote, or both JD + candidate
+  // regions are known (backend rule). Remote → full; same region → full;
+  // different → zero. Unknown either side and not remote → stays out.
   // Regions are country-namespaced, so this works the same for "US-TX" and "IN-TN".
   const jdRemote  = !!requirements.jd_remote;
   const jdState   = requirements.jd_state || "";
   const candState = detectState(candidate.location || "", true);
-  const locationActive = !jdRemote && !!jdState && !!candState;
-  const locationFill = regionsMatch(jdState, candState) ? 1 : 0;
+  const locationActive = jdRemote || (!!jdState && !!candState);
+  const locationFill = jdRemote || regionsMatch(jdState, candState) ? 1 : 0;
 
-  // Experience bucket — active when the JD states years and the candidate's
-  // total is known. Meets → full; short → the fraction held (3 of 5 → 0.6).
-  // Unknown candidate years stay out, same as location. A known 0 is NOT
-  // unknown — it scores 0 of the requirement. Shared with the backend repair.
+  // Experience bucket — active when the JD states years; unknown candidate
+  // years read "Unknown" and don't match. Shared with the backend repair.
   const expBucket = experienceBucket(required_years, expYears);
-  const experienceActive = expBucket.category.active;
-  const experienceFill = expBucket.category.fill;
 
   // ── Composite (doc §3.3 weights) ────────────────────────────────────────────
-  // Required 35 / Preferred 15 / Clearance 20 / Education 15 / Location 15 /
-  // Experience 15. Renormalize so only PRESENT buckets contribute and they sum
-  // to 100 — no free credit for an unstated constraint.
-  const W_REQ = 35, W_PREF = 15, W_CLR = 20, W_EDU = 15, W_LOC = 15, W_EXP = W_EXPERIENCE;
-  let active = W_REQ;                                  // required is always present here
-  if (preferred_skills.length) active += W_PREF;
-  if (clearanceActive)         active += W_CLR;
-  if (educationActive)         active += W_EDU;
-  if (locationActive)          active += W_LOC;
-  if (experienceActive)        active += W_EXP;
-  let raw = (W_REQ / active) * reqFill * 100;
-  if (preferred_skills.length) raw += (W_PREF / active) * prefFill * 100;
-  if (clearanceActive)         raw += (W_CLR / active) * clearanceFill * 100;
-  if (educationActive)         raw += (W_EDU / active) * educationFill * 100;
-  if (locationActive)          raw += (W_LOC / active) * locationFill * 100;
-  if (experienceActive)        raw += (W_EXP / active) * experienceFill * 100;
+  // Score = skills only, same as the backend: Required 50 / Preferred 50 when
+  // the JD lists both; required alone gets 100 (this path always has required).
+  // Clearance, education, location, experience and certifications are match /
+  // no match (weight 0); clearance, location and certs still drive the gates.
+  const W_REQ = preferred_skills.length ? 50 : 100, W_PREF = 100 - W_REQ;
+  const raw = W_REQ * reqFill + W_PREF * prefFill;
 
   const score = clampScore(calibrate(raw));
   const label = fitLabel(score);
 
-  // ── Per-category breakdown for the score card (doc §3.4) ────────────────────
-  const jdLoc = jdRemote ? "Remote" : formatRegion(jdState);
-  const categories = [
-    { key: "required",  name: "Required Skills",    weight: W_REQ, active: true,
-      fill: reqFill,  matched: matchedReq, missing: missingReq },
-    { key: "preferred", name: "Preferred Skills",   weight: W_PREF, active: !!preferred_skills.length,
-      fill: prefFill, matched: matchedPref, missing: preferred_skills.filter(s => !matchedPref.includes(s)) },
-    { key: "clearance", name: "Clearance",          weight: W_CLR, active: clearanceActive,
-      fill: clearanceFill, detected: candClr.label || "None", required: reqClr.label || "None" },
-    { key: "education", name: "Education",          weight: W_EDU, active: educationActive,
-      fill: educationFill, detected: candEdu.label || "None", required: reqEdu.label || "None" },
-    { key: "location",  name: "Location / Commute", weight: W_LOC, active: locationActive,
-      fill: locationActive ? locationFill : 0,
-      detected: formatRegion(candState) || (candidate.location || "").trim() || "Unknown", required: jdLoc || "Any" },
-    expBucket.category,
-  ];
-
-  // ── Auto-scheduling gate (doc §4) — pass/fail on the four critical categories,
-  // independent of the composite. required_certs gate passes when the JD names
+  // ── Certifications — match only. required_certs gate passes when the JD names
   // no cert; else the candidate text must mention every required cert.
   const certText = [
     (candidate.skills || []).join(" "),
@@ -1749,6 +1818,34 @@ async function computeScore(requirements, jobTitle, candidate, resumeText = "") 
   };
   const auto_schedule = score >= 80 && gates.required_skills && gates.certifications
                         && gates.clearance && gates.locality;
+
+  // ── Per-category breakdown for the score card (doc §3.4) ────────────────────
+  // Same order and fields as the backend; `match` = active && met.
+  const jdLoc = jdRemote ? "Remote" : formatRegion(jdState);
+  const heldCerts = reqCerts.filter(c => candCerts.includes(c));
+  const categories = [
+    { key: "required",  name: "Required Skills",    weight: W_REQ, active: true,
+      fill: reqFill,  matched: matchedReq, missing: missingReq },
+    { key: "preferred", name: "Preferred Skills",   weight: W_PREF, active: !!preferred_skills.length,
+      fill: prefFill, matched: matchedPref, missing: preferred_skills.filter(s => !matchedPref.includes(s)) },
+    { key: "clearance", name: "Clearance",          weight: 0, active: clearanceActive,
+      match: clearanceActive && clearanceFill >= 1,
+      fill: clearanceFill, detected: candClr.label || "None", required: reqClr.label || "None" },
+    { key: "education", name: "Education",          weight: 0, active: educationActive,
+      match: educationActive && educationFill >= 1,
+      fill: educationFill, detected: candEdu.label || "None", required: reqEdu.label || "None" },
+    expBucket.category,
+    { key: "location",  name: "Location / Commute", weight: 0, active: locationActive,
+      match: locationActive && locationFill >= 1,
+      fill: locationActive ? locationFill : 0,
+      detected: formatRegion(candState) || (candidate.location || "").trim() || "Unknown", required: jdLoc || "Any" },
+    // shortcut: no "or" cert groups locally, upgrade if the fallback is used often
+    { key: "certifications", name: "Certifications", weight: 0, active: reqCerts.length > 0,
+      match: reqCerts.length > 0 && !missingCerts.length,
+      fill: reqCerts.length ? heldCerts.length / reqCerts.length : 0,
+      detected: heldCerts.join(", ") || "None", required: reqCerts.join(", ") || "None",
+      missing: missingCerts },
+  ];
 
   const parts = [];
   if (matchedReq.length > 0) {
@@ -1831,10 +1928,9 @@ async function getJobRequirements(jd_id) {
 // The backend scorer resolves a JD's location from the description prose alone —
 // it has neither the posting's structured city/state fields nor the city tables
 // this worker carries, so it drops the Location bucket on postings that DO name
-// a place, and the card reads "Not scored — job location not specified". Resolve
-// the region here and fold the bucket back in, renormalizing the composite over
-// the buckets that are then active. No-op when the location is genuinely unknown
-// on either side (missing data must not penalize the candidate).
+// a place, and the card shows no Location check. Resolve
+// the region here and fold the (weight-0) bucket back in for the card and the
+// locality gate. No-op when the location is genuinely unknown on either side.
 // Re-derive a backend result's composite from edited categories. Guard: replaying
 // the backend's OWN categories must reproduce its score — if it doesn't, the two
 // sides disagree on the formula and patching the number from here would be a
@@ -1859,33 +1955,30 @@ function rescoreBackendResult(result, cats, categories, gatesPatch, tag) {
 }
 
 // Experience bucket, shared by computeScore and the backend repair so both
-// paths score and word it identically. `rawYears`: null/undefined/"" = unknown
-// (bucket stays out, no penalty for missing data); a known 0 is a real 0.
-const W_EXPERIENCE = 15;
+// paths word it identically. Weight 0 (match only, like the backend): active
+// when the JD states years. `rawYears`: null/undefined/"" = unknown (no match);
+// a known 0 is a real 0.
 function experienceBucket(requiredYears, rawYears) {
   const req = Number(requiredYears) || 0;
   const years = rawYears == null || rawYears === "" ? null : Number(rawYears);
   const known = Number.isFinite(years) && years >= 0;
-  const active = req > 0 && known;
-  const fill = active ? Math.min(years / req, 1) : 0;
+  const active = req > 0;
+  const fill = active && known ? Math.min(years / req, 1) : 0;
   const yrs = known ? +years.toFixed(1) : 0;
   const sentence = !req ? ""
-    : !active ? `Experience not stated; role requires ${req}+ years.`
+    : !known ? `Experience not stated; role requires ${req}+ years.`
     : fill >= 1 ? `${yrs} years' experience — meets the ${req}+ required.`
     : `${yrs} years' experience, below the ${req}+ required.`;
   return {
-    category: { key: "experience", name: "Experience", weight: W_EXPERIENCE, active, fill,
+    category: { key: "experience", name: "Experience", weight: 0, active, match: active && fill >= 1, fill,
       detected: known ? `${yrs} yrs` : "Unknown", required: req ? `${req}+ yrs` : "None" },
     sentence,
   };
 }
 
-// The backend scorer has no experience bucket at all (its weights stop at
-// location), so a backend-served score ignored years entirely — a fresh grad
-// scored the same against a "10+ years" JD as a 15-year veteran, while the local
-// path penalized them. Fold the bucket in when the JD states years and the
-// candidate's are known, renormalizing under the same guard as the location
-// repair. A backend that starts sending its own experience category is left alone.
+// Current backends send their own weight-0 experience category (left alone).
+// An older deployment without one gets the weight-0 bucket appended for the
+// card — the score is unchanged since only skills carry weight.
 async function repairBackendExperience(result, jd_id, candidate) {
   const cats = result.categories;
   if (!Array.isArray(cats) || !cats.length) return result;
@@ -1900,7 +1993,7 @@ async function repairBackendExperience(result, jd_id, candidate) {
   }
 
   const { category, sentence } = experienceBucket(requirements.required_years, candidate.experience_years);
-  if (!category.active) return result;           // unstated or unknown → stays out
+  if (!category.active) return result;           // JD states no years → nothing to show
 
   const repaired = rescoreBackendResult(result, cats, [...cats, category], () => ({}), "experience repair");
   if (!repaired) return result;
@@ -1928,29 +2021,15 @@ async function repairBackendLocation(result, jd_id, candidate) {
   const jdState   = requirements.jd_state || "";
   const candState = detectState(candidate.location || "", true);
 
-  // A remote JD leaves location out of the score on purpose (no free credit),
-  // exactly as computeScore does. A backend that still scores remote as a full
-  // location match would hand out the points the local path removed, so the same
-  // candidate got two different composites depending on which path served them.
-  if (jdRemote) {
-    if (!loc.active) return result;
-    const categories = cats.map(c => c.key !== "location" ? c : {
-      ...c, active: false, fill: 0, required: "Remote",
-    });
-    const stripped = rescoreBackendResult(result, cats, categories,
-      () => ({ locality: true }), "remote location strip");
-    if (!stripped) return result;
-    debugLog(`[SCOUT] location repair: remote JD — bucket removed | score ${result.score} → ${stripped.score}`);
-    return stripped;
-  }
-
-  if (loc.active) return result;                 // backend already resolved it
+  // Backend already resolved it (a remote JD shows as a match, as computeScore does).
+  if (loc.active || jdRemote) return result;
   if (!(jdState && candState)) return result;   // still unknown → stays out
 
   const fill = regionsMatch(jdState, candState) ? 1 : 0;
   const categories = cats.map(c => c.key !== "location" ? c : {
     ...c,
     active: true,
+    match: fill >= 1,
     fill,
     detected: formatRegion(candState) || (candidate.location || "").trim() || "Unknown",
     required: formatRegion(jdState),
@@ -2428,6 +2507,170 @@ async function findEmail(profileUrl) {
   return { status: res.status || "", email: res.email || "", phone: res.phone || "" };
 }
 
+// ── "Already in SCOUT?" match index ──────────────────────────────────────────
+// The backend lookup can take 30s+, so the panel answers from a per-job index
+// of hashed match keys (canonical LinkedIn URL / email — never raw emails)
+// fetched when a job is picked and kept in storage.session (cleared when the
+// browser closes, as the privacy policy promises for candidate data). The
+// server lookup still runs afterwards and corrects anything the index got wrong.
+// { [jobId]: { ts, candidates: [{applicant_id, score, keys, local?, added?}] } }
+// applicant_id is "" for server entries until a lookup/add on this browser learns it.
+const MATCH_INDEX_KEY = "scoutMatchIndex";
+const MATCH_INDEX_TTL_MS = 2 * 60 * 1000;    // older than this → refetched in the background
+const MATCH_INDEX_MAX_JOBS = 10;             // ~140 B/key: keeps big jobs well under storage.session's 10 MB
+let matchIndex = null;                       // in-memory copy, loaded once per SW life
+const matchIndexInFlight = new Map();        // jobId → Promise, so one fetch per job at a time
+const matchIndexFailedAt = new Map();        // jobId → ms; a failed fetch isn't retried within the TTL
+
+async function loadMatchIndex() {
+  if (!matchIndex) {
+    const { [MATCH_INDEX_KEY]: saved } = await chrome.storage.session.get(MATCH_INDEX_KEY);
+    // ??=: a concurrent first caller may have set it during the await — keep
+    // that object, or its writes would be lost.
+    matchIndex ??= saved && typeof saved === "object" ? saved : {};
+  }
+  return matchIndex;
+}
+
+function saveMatchIndex() {
+  const jobs = Object.keys(matchIndex);
+  if (jobs.length > MATCH_INDEX_MAX_JOBS) {
+    jobs.sort((a, b) => (matchIndex[a].ts || 0) - (matchIndex[b].ts || 0))
+        .slice(0, jobs.length - MATCH_INDEX_MAX_JOBS).forEach(j => delete matchIndex[j]);
+  }
+  chrome.storage.session.set({ [MATCH_INDEX_KEY]: matchIndex })
+    .catch(e => console.warn("[SCOUT] match index not saved:", e.message));   // in-memory copy still works
+}
+
+// Must equal backend _match_key_hash: sha256 hex of "<kind>:<value>".
+async function matchKeyHash(kind, value) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${kind}:${value}`));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Mirrors backend _linkedin_profile_urls for one URL: https://linkedin.com<path>,
+// path lower-cased without trailing slash; '' when it isn't a profile URL.
+// Path is taken from the raw string, not URL.pathname: pathname percent-encodes
+// non-ASCII slugs while Python's urlsplit keeps them, and the hashes must agree.
+function canonicalLinkedinUrl(raw) {
+  const m = String(raw || "").trim().match(/^https?:\/\/(?:[^@/?#]*@)?([^/?#:]+)(?::\d+)?(\/[^?#]*)?/i);
+  if (!m) return "";
+  const host = m[1].toLowerCase().replace(/^www\./, "");
+  const path = (m[2] || "").replace(/\/+$/, "").toLowerCase();
+  if ((host === "linkedin.com" || host.endsWith(".linkedin.com"))
+      && /^\/(in|pub|talent\/profile)\//.test(path)) return `https://linkedin.com${path}`;
+  return "";
+}
+
+async function candidateMatchKeys(profileUrl, email) {
+  const keys = [];
+  const url = canonicalLinkedinUrl(profileUrl);
+  if (url) keys.push(await matchKeyHash("url", url));
+  const e = String(email || "").trim().toLowerCase();
+  if (e) keys.push(await matchKeyHash("email", e));
+  return keys;
+}
+
+// Fetch (or refetch when stale) one job's index. Older backends without the
+// route (404) just leave the panel on the server lookup.
+async function refreshMatchIndex(jobId, force = false) {
+  if (!jobId) return;
+  const idx = await loadMatchIndex();
+  if (!force && idx[jobId] && Date.now() - idx[jobId].ts < MATCH_INDEX_TTL_MS) return;
+  if (matchIndexInFlight.has(jobId)) return matchIndexInFlight.get(jobId);
+  // Without this an old backend (404) or a failing one would be re-asked on
+  // every keystroke: MATCH_LOCAL refreshes after each answer.
+  if (!force && Date.now() - (matchIndexFailedAt.get(jobId) || 0) < MATCH_INDEX_TTL_MS) return;
+  const p = (async () => {
+    const askedAt = Date.now();
+    try {
+      const d = await scoutGetJson("/api/scout/candidates/match-index",
+                                   { body: { job_id: jobId }, priority: "low" });
+      if (!Array.isArray(d?.candidates)) throw new Error("unexpected match-index reply");
+      // The server sends no applicant ids (they'd open other key routes in
+      // bulk); ids learnt from this browser's own lookups/adds carry over to
+      // the server entry they share a key with.
+      const old = idx[jobId]?.candidates || [];
+      const fresh = d.candidates.map(c => {
+        const keys = Array.isArray(c.keys) ? c.keys : [];
+        const prev = old.find(o => o.applicant_id && o.keys.some(k => keys.includes(k)));
+        return { applicant_id: prev?.applicant_id || "", score: c.score ?? null, keys };
+      });
+      const known = new Set(fresh.flatMap(c => c.keys));
+      // Keep only local positives recorded after this request went out — the
+      // snapshot can't contain them yet. Older ones are now either in the
+      // snapshot or gone from the job (deleted), so they're dropped.
+      const localOnly = old
+        .filter(c => c.local && (c.added || 0) >= askedAt && !c.keys.some(k => known.has(k)));
+      idx[jobId] = { ts: Date.now(), candidates: fresh.concat(localOnly) };
+      matchIndexFailedAt.delete(jobId);
+      saveMatchIndex();
+    } catch (e) {
+      matchIndexFailedAt.set(jobId, Date.now());
+      // 404 = backend without the route yet: expected, the server lookup covers it.
+      if (!/\b404\b/.test(e.message)) console.warn("[SCOUT] match index fetch failed:", e.message);
+    } finally {
+      matchIndexInFlight.delete(jobId);
+    }
+  })();
+  matchIndexInFlight.set(jobId, p);
+  return p;
+}
+
+// Record a confirmed match (add, duplicate, server lookup) so the next visit to
+// this profile on this job is answered instantly even before a refresh.
+async function rememberMatch(jobId, applicantId, score, profileUrl, email) {
+  if (!jobId || !applicantId) return;
+  const keys = await candidateMatchKeys(profileUrl, email);
+  if (!keys.length) return;
+  const idx = await loadMatchIndex();
+  const entry = idx[jobId] || (idx[jobId] = { ts: 0, candidates: [] });
+  // Same id, or a server entry (no id yet) sharing a key — that one gains the id.
+  const hit = entry.candidates.find(c => c.applicant_id === applicantId)
+           || entry.candidates.find(c => !c.applicant_id && c.keys.some(k => keys.includes(k)));
+  if (hit) {
+    hit.applicant_id = applicantId;
+    hit.keys = [...new Set(hit.keys.concat(keys))];
+    if (score != null) hit.score = score;
+  } else {
+    entry.candidates.push({ applicant_id: applicantId, score: score ?? null, keys, local: true, added: Date.now() });
+  }
+  saveMatchIndex();
+}
+
+// Keep the cached score current after "Update score", so the button reads
+// "Score up to date" on the next visit.
+async function setMatchScore(jobId, applicantId, score) {
+  const c = (await loadMatchIndex())[jobId]?.candidates.find(x => x.applicant_id === applicantId);
+  if (c && score != null) { c.score = score; saveMatchIndex(); }
+}
+
+// Drop a remembered match the server says is gone (candidate removed from job).
+async function forgetMatch(jobId, profileUrl, email) {
+  const idx = await loadMatchIndex();
+  const entry = idx[jobId];
+  if (!entry) return;
+  const keys = new Set(await candidateMatchKeys(profileUrl, email));
+  const before = entry.candidates.length;
+  entry.candidates = entry.candidates.filter(c => !c.keys.some(k => keys.has(k)));
+  if (entry.candidates.length !== before) saveMatchIndex();
+}
+
+// URL match beats email match, as in the backend lookup.
+async function matchFromIndex(jobId, profileUrl, email) {
+  const entry = (await loadMatchIndex())[jobId];
+  if (!entry) return null;
+  const url = canonicalLinkedinUrl(profileUrl);
+  const e = String(email || "").trim().toLowerCase();
+  for (const [kind, value] of [["url", url], ["email", e]]) {
+    if (!value) continue;
+    const h = await matchKeyHash(kind, value);
+    const c = entry.candidates.find(x => x.keys.includes(h));
+    if (c) return c;
+  }
+  return null;
+}
+
 // ── Message listener ──────────────────────────────────────────────────────────
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -2631,6 +2874,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  // ── PREFETCH_MATCH_INDEX — job picked: warm its "already in SCOUT" index ──
+  if (type === "PREFETCH_MATCH_INDEX") {
+    refreshMatchIndex(payload?.job_id).catch(() => {});
+    return;
+  }
+
+  // ── MATCH_LOCAL — instant "already in SCOUT?" answer from the cached index ─
+  if (type === "MATCH_LOCAL") {
+    (async () => {
+      try {
+        const { job_id, profile_url, email } = payload || {};
+        const c = await matchFromIndex(job_id, profile_url, email);
+        sendResponse(c ? { ok: true, exists: true, applicant_id: c.applicant_id, score: c.score ?? null,
+                           scout_url: scoutCandidateUrl(c.applicant_id, job_id) }
+                       : { ok: true, exists: false });
+        refreshMatchIndex(job_id).catch(() => {});   // stale → refetch for next time
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
+
   // ── CHECK_CANDIDATE — is this profile already on the selected job in SCOUT? ─
   // POST, not GET: email and profile URL are PII and must stay out of query
   // strings. A backend still serving only the old GET lookup (405) is asked
@@ -2650,8 +2916,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (!/HTTP 405\b/.test(e.message)) throw e;
           d = await scoutGetJson(`/api/scout/candidates/lookup?${new URLSearchParams(q)}`);
         }
+        if (d.exists) rememberMatch(job_id, d.applicant_id, d.score ?? null, profile_url, email).catch(() => {});
+        else forgetMatch(job_id, profile_url, email).catch(() => {});
         sendResponse({ ok: true, exists: !!d.exists, applicant_id: d.applicant_id || "",
-                       candidate_name: d.candidate_name || "", score: d.score ?? null });
+                       candidate_name: d.candidate_name || "", score: d.score ?? null,
+                       scout_url: d.exists ? scoutCandidateUrl(d.applicant_id, job_id) : "" });
       } catch (e) {
         if (/HTTP 40[45]\b/.test(e.message)) { sendResponse({ ok: true, exists: false }); return; }
         console.warn("[SCOUT] CHECK_CANDIDATE error:", e.message);
@@ -2678,6 +2947,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         let data = {};
         try { data = JSON.parse(text); } catch (_) { /* HTML error page */ }
         if (r.ok && data.ok) {
+          setMatchScore(job_id, applicant_id, data.score ?? null).catch(() => {});
           sendResponse({ ok: true, score: data.score, previous_score: data.previous_score ?? null });
         } else {
           sendResponse({ ok: false, code: data.code || "",
@@ -2731,19 +3001,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const jazzhrId    = data.applicant?.id || data.applicant?.prospect_id || data.applicant_id;
         if (data.ok && !jazzhrError && jazzhrId) {
           debugLog("[SCOUT] Candidate added:", jazzhrId);
+          // Only SCOUT's own id: a JazzHR prospect id would open a SCOUT page
+          // that doesn't exist and send Update score to the wrong row.
+          if (data.applicant_id) {
+            rememberMatch(job_id, data.applicant_id, candidate?.score ?? null,
+                          linkedin_url || candidate?.profileUrl, candidate?.email).catch(() => {});
+          }
           sendResponse({
             ok:           true,
             status:       "added",
-            jazzhr_url:   data.jazzhr_url || "",
+            scout_url:    scoutCandidateUrl(data.applicant_id, job_id),
             applicant_id: jazzhrId,
           });
         } else if (data.ok) {
           sendResponse({ ok: false, error: jazzhrError || "JazzHR did not create the candidate." });
         } else {
+          if (/^duplicate_/.test(data.code || "") && data.existing_applicant_id) {
+            rememberMatch(job_id, data.existing_applicant_id, data.existing_score ?? null,
+                          linkedin_url || candidate?.profileUrl, candidate?.email).catch(() => {});
+          }
           sendResponse({ ok: false, error: data.error || `API error (${r.status})`,
                          // 409 duplicate: lets the panel flip to "Update score".
                          code: data.code || "",
                          existing_applicant_id: data.existing_applicant_id || "",
+                         scout_url: scoutCandidateUrl(data.existing_applicant_id, job_id),
                          candidate_name: data.candidate_name || "",
                          existing_score: data.existing_score ?? null });
         }
