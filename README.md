@@ -73,7 +73,7 @@ The extension's redirect URI, `https://<extension-id>.chromiumapp.org/`, must be
 | `POST /api/scout/score` | Resolved candidate + JD id → `{ score, label, rationale, categories, gates, auto_schedule }` |
 | `POST /api/scout/candidates` | Create candidate in SCOUT → JazzHR (with `resume_b64` + `jazzhr_token`) |
 | `POST /api/scout/candidates/lookup` | Is this LinkedIn profile (URL / email) already on the job? → Update score + View in SCOUT |
-| `POST /api/scout/candidates/match-index` | The job's candidates as SHA-256 match keys (`url:` / `email:`) + score, no applicant ids. Prefetched on job pick and kept in `storage.local` (`scoutMatchIndex`) so "Already in SCOUT" shows instantly; the lookup above then confirms it and supplies the id that Update score / View in SCOUT need |
+| `POST /api/scout/candidates/match-index` | The job's candidates as SHA-256 match keys (`url:` / `email:`) + score, no applicant ids. Prefetched on job pick and kept in `storage.session` (`scoutMatchIndex`, cleared when the browser closes) so "Already in SCOUT" shows instantly; the lookup above then confirms it and supplies the id that Update score / View in SCOUT need |
 
 ---
 
