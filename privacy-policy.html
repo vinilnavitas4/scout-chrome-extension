@@ -127,7 +127,9 @@
   <h2>4. What is stored in the browser</h2>
   <ul>
     <li><strong>Session storage</strong>, which is cleared when the browser closes: the candidate being
-        viewed and the fit scores already calculated, so the panel doesn't have to calculate them again.</li>
+        viewed and the fit scores already calculated, so the panel doesn't have to calculate them again;
+        and, for recently picked jobs, the SCOUT candidates on each job as one-way hashes of their email
+        and LinkedIn URL with their fit score, so "Already in SCOUT" shows without waiting.</li>
     <li><strong>Local storage</strong>: a cache of job requisition titles and descriptions, so the panel
         opens quickly. No candidate data is kept in local storage.</li>
     <li><strong>Cache storage</strong>: the downloaded language model files.</li>

@@ -16,10 +16,10 @@ Supported profile sources:
 1. Recruiter opens a candidate profile on **LinkedIn** or **Dice**. A floating SCOUT button appears on the page.
 2. The SCOUT side panel opens and reads the profile from the page (name, title, location, skills, experience, education, email, phone).
 3. Recruiter picks an active **Job Description** — the picker is a searchable combobox: type to filter by job number, title, client, or required clearance, or open it with the chevron to browse the full list. JDs that require a clearance are badged with the level, so that gate is visible while *choosing* the job rather than only after scoring against it.
-4. The parsed candidate + JD id go to the **SCOUT backend** → a **fit score (5–99)** + label + rationale come back, rendered live (no reload), with a per-category breakdown and matched/missing skill chips.
+4. The parsed candidate + JD id go to the **SCOUT backend** → a **fit score (0–100)** + label + rationale come back, rendered live (no reload), with a per-category breakdown and matched/missing skill chips.
 5. Optional: attach a **résumé**. Its skills and education replace the profile-scraped ones and the candidate is re-scored.
 6. Optional: **Scan all JDs** scores the candidate against every open JD at once and ranks the best fits.
-7. **Add to JazzHR** posts the candidate (and résumé bytes) to the backend → backend creates the candidate in **JazzHR** with the résumé attached.
+7. **Add to SCOUT** posts the candidate (and résumé bytes) to the backend at `scout.navitastech.com` → backend saves the candidate in **SCOUT** and, for JazzHR jobs, also creates it on that **JazzHR** job with the résumé attached.
 
 > The extension talks to the **SCOUT backend API** for scoring and candidate creation. It reads the JazzHR session cookie only so the backend can act on the candidate's workflow on the recruiter's behalf (JazzHR enforces email-OTP MFA, so server-side login isn't viable).
 
@@ -40,7 +40,7 @@ Chrome Extension (this repo)
 │                                 the résumé PDF with pdf.js (email, skills, JazzHR bytes)
 │
 ├── popup/                     ← the side panel UI (popup.html / popup.js / popup.css)
-│   ├── popup.js               ← tab watching, scoring, résumé parse/upload, Add to JazzHR
+│   ├── popup.js               ← tab watching, scoring, résumé parse/upload, Add to SCOUT
 │   └── popup.html / .css
 │
 ├── background/
@@ -58,7 +58,7 @@ The authoritative server scorer, `backend/score_endpoint.py`, lives in the **SCO
 ### Permissions
 `activeTab`, `storage`, `scripting`, `sidePanel`, `offscreen`, `cookies`, `identity` (Microsoft sign-in).
 
-Host permissions: LinkedIn, Dice, `api.jazz.co` (JazzHR cookie), the SCOUT Azure backend, `login.microsoftonline.com` (Microsoft sign-in token endpoint), and the Hugging Face / jsDelivr CDNs the local model loads from. CSP allows `'wasm-unsafe-eval'` for the ONNX runtime; the model runs single-threaded because the extension CSP blocks the `blob:` workers a threaded build would spawn.
+Host permissions: LinkedIn, Dice, `api.jazz.co` (JazzHR cookie), the SCOUT backend (`scout.navitastech.com`), `login.microsoftonline.com` (Microsoft sign-in token endpoint), and the Hugging Face / jsDelivr CDNs the local model loads from. CSP allows `'wasm-unsafe-eval'` for the ONNX runtime; the model runs single-threaded because the extension CSP blocks the `blob:` workers a threaded build would spawn.
 
 ### Authentication
 Each recruiter signs in with their Navitas Microsoft account (`background/auth.js`): authorization code + PKCE via `chrome.identity.launchWebAuthFlow` against the SCOUT dashboard's Entra app (`48fbc0fa-…`). Every backend call sends `Authorization: Bearer <id_token>`; the backend validates it and applies the user's SCOUT role (viewers and unknown accounts get 403). Tokens live in `chrome.storage.session` and renew with the refresh token; the panel shows a **Sign in with Microsoft** banner when there is no session.
@@ -72,6 +72,8 @@ The extension's redirect URI, `https://<extension-id>.chromiumapp.org/`, must be
 | `GET /api/scout/jobs/{id}` | Full JD description (pre-fetched + parsed into requirements, cached in memory) |
 | `POST /api/scout/score` | Resolved candidate + JD id → `{ score, label, rationale, categories, gates, auto_schedule }` |
 | `POST /api/scout/candidates` | Create candidate in SCOUT → JazzHR (with `resume_b64` + `jazzhr_token`) |
+| `POST /api/scout/candidates/lookup` | Is this LinkedIn profile (URL / email) already on the job? → Update score + View in SCOUT |
+| `POST /api/scout/candidates/match-index` | The job's candidates as SHA-256 match keys (`url:` / `email:`) + score, no applicant ids. Prefetched on job pick and kept in `storage.session` (`scoutMatchIndex`, cleared when the browser closes) so "Already in SCOUT" shows instantly; the lookup above then confirms it and supplies the id that Update score / View in SCOUT need |
 
 ---
 
@@ -92,7 +94,7 @@ Recruiter-view Talent Search profile. Data is merged from three sources:
 From the résumé the extension derives:
 - **Email** — the real address (Dice's `emailSources` is a masked `@mail.dice.com` relay).
 - **Skills for scoring** — the full résumé skill read described under [Inputs](#inputs) (overrides Dice's generic single-word skills like *ide / software / configuration*).
-- **Résumé bytes (base64)** — carried on the candidate so **Add to JazzHR** attaches the PDF without a manual upload.
+- **Résumé bytes (base64)** — carried on the candidate so **Add to SCOUT** attaches the PDF without a manual upload.
 
 A late-render watcher re-reads the résumé for ~25 s and pushes an updated candidate to the panel (which re-scores) if more text appears.
 
@@ -138,27 +140,28 @@ For each required/preferred skill, in this order — first hit wins:
 3. **Semantic** — cosine of **all-MiniLM-L6-v2** embeddings ≥ **0.58** (`SIM_THRESHOLD` 0.55 + `SIM_MARGIN` 0.03). The margin band is decided by the lexical rules above so borderline cosines don't flip the score between devices.
 4. **Full-text scan** (`makeTextMatcher`) — the skill written up in the *résumé text*, or in the profile's experience bullets when no résumé is attached. Alias-aware and plural-tolerant, so a JD asking for `API` matches a résumé that wrote `APIs`.
 
-### Step 3 — Weighted score over *active* buckets
-Each bucket yields a fill of 0–1. A bucket is **active** only when the JD states that constraint — an unstated one is dropped, never given free credit, and the remaining weights are renormalized to 100.
+### Step 3 — Score from skills; other buckets are checks
+Only Required/Preferred skills carry weight: **Required 50 / Preferred 50** when the JD lists both, **Required 100** when it lists no preferred skills. Clearance, Education, Location, Experience and Certifications are weight-0 match / no-match checks shown in the breakdown; clearance, location and certifications still drive the auto-schedule gates. A check is **active** only when the JD states that constraint.
 
-| Bucket | Weight | Active when | Fill |
-|--------|-------:|-------------|------|
-| Required Skills | 35 | always | matched ÷ total |
-| Preferred Skills | 15 | JD lists any | matched ÷ total |
-| Clearance | 20 | JD states one | meets/exceeds → 1 · holds a lower level → 0.5 · none → 0 (an unspecified "active clearance" counts as 1) |
-| Education | 15 | JD states a degree | meets/exceeds → 1 · lower degree → 0.5 · none → 0 |
-| Location / Commute | 15 | JD names a place (not remote) **and** both regions known | same region → 1 · different → 0 (a remote JD leaves the bucket out — no free credit) |
-| Experience | 15 | JD states years **and** candidate years known | candidate ÷ required, capped at 1 (a known 0 years scores 0; unknown stays out) |
+| Bucket | Weight | Active when | Match |
+|--------|-------:|-------------|-------|
+| Required Skills | 50 (100 with no preferred) | always | matched ÷ total |
+| Preferred Skills | 50 | JD lists any | matched ÷ total |
+| Clearance | 0 | JD states one | meets/exceeds (an unspecified "active clearance" counts) |
+| Education | 0 | JD states a degree | meets/exceeds |
+| Location / Commute | 0 | JD is remote (counts as a match), or names a place and both regions are known | same region |
+| Experience | 0 | JD states years | candidate years ≥ required; unknown years read "Unknown" and don't match |
+| Certifications | 0 | JD names any | holds them |
 
 ```
-score = clamp(round( Σ active (weight / Σ active weights) × fill × 100 ), 5, 99)
+score = round(W_REQ × reqFill + W_PREF × prefFill)      // 0–100, no clamp
 ```
 
 Regions are country-namespaced (`US-TX`, `IN-TN`), so the same rule works outside the US. Candidate degree level is read from **Education-section entries only** — a stray "master's" in About or résumé prose can't inflate it. `calibrate()` (a logistic squash) is wired in but **disabled**; raw passes through.
 
-> The backend's location detection is weaker than this worker's, so it drops the Location bucket on postings that do name a place. `repairBackendLocation` resolves the region locally, folds the bucket back in, and renormalizes the composite — the ring and the breakdown card are always derived from the same category list. On a remote JD it does the reverse: a backend-scored Location bucket is removed, matching the local rule.
+> The backend's location detection is weaker than this worker's, so it drops the Location check on postings that do name a place. `repairBackendLocation` resolves the region locally and adds the weight-0 check back for the card and the locality gate; the score is unchanged.
 >
-> The backend has no Experience bucket at all; `repairBackendExperience` adds it the same way (shared `experienceBucket` helper, same weight and wording as the local path). Both repairs, and `sanitizeCategorySkills`, run through `rescoreBackendResult`, which first replays the backend's own categories and leaves the result untouched if that doesn't reproduce the backend's score.
+> Current backends send their own weight-0 Experience check. For older ones, `repairBackendExperience` appends it for the card only (shared `experienceBucket` helper). Both repairs, and `sanitizeCategorySkills`, run through `rescoreBackendResult`, which first replays the backend's own categories and leaves the result untouched if that doesn't reproduce the backend's score.
 
 ### Step 4 — Label, rationale, breakdown
 | Score | Label |
@@ -168,7 +171,7 @@ Regions are country-namespaced (`US-TX`, `IN-TN`), so the same rule works outsid
 | 45–64 | Fair Fit |
 | < 45 | Poor Fit |
 
-The panel renders three things from one response: the **score ring**, a **Category Breakdown** (weight, sub-score, points earned, fill bar per active bucket), and **Skills** chips (matched vs missing, required and preferred). The rationale string lists matched required skills (`Matches 4/6 required skills: …`), top preferred, top missing, plus a sentence each for education, clearance, and location whenever the JD states them.
+The panel renders two things from one response: the **score ring** and a **Category Breakdown** laid out like the dashboard's View Profile card — Required/Preferred skill rows (sub-score, points earned, fill bar, and a "Show skills" toggle with matched vs missing chips), then a **Checks** block (✓ Meets / ! N of M / ✕ Missing per certification, clearance, education, etc.). The rationale string lists matched required skills (`Matches 4/6 required skills: …`), top preferred, top missing, plus a sentence each for education, clearance, and location whenever the JD states them.
 
 ### Auto-scheduling gate
 Separate from the composite — a hard pass/fail used to decide whether a candidate can be advanced without review:
@@ -196,7 +199,7 @@ Certifications are matched whole-word from a 25-entry `CERT_KEYWORDS` list over 
 ## Résumé Handling
 
 - **Manual upload** (LinkedIn or override): the panel parses **PDF** (pdf.js) and **DOCX** (fflate unzip → `word/document.xml`) properly; `.txt` and anything else the picker accepts (`.doc`, `.rtf`, `.odt`) fall back to a raw `file.text()` read. It then fills any blank email/phone, re-scores against the résumé, and sends `resume_b64` to JazzHR.
-- **Dice (automatic):** the résumé PDF is fetched and parsed from the profile — no upload needed. Its bytes ride along to JazzHR on **Add to JazzHR**; manual upload still overrides.
+- **Dice (automatic):** the résumé PDF is fetched and parsed from the profile — no upload needed. Its bytes ride along to JazzHR on **Add to SCOUT** (JazzHR jobs); manual upload still overrides.
 
 ### Getting real lines out of a résumé
 Every section slicer depends on line boundaries, so text extraction is where résumé scoring lives or dies. Both extractors rebuild real lines rather than flattening the document:

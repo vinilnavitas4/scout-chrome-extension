@@ -122,8 +122,6 @@
           <!-- Per-category weighted breakdown (doc §3.4) -->
           <div class="score-breakdown" id="score-breakdown"></div>
 
-          <!-- Matched vs missing required skills (doc §3.4) -->
-          <div class="skill-lists" id="skill-lists"></div>
         </section>
 
         <!-- Optional resume upload — appears once score is ready -->
@@ -159,7 +157,7 @@
 
         <!-- Last block in the report — reached by scrolling, never floating. -->
         <div class="action-bar">
-          <button class="btn btn-primary" id="add-btn" disabled>Add to JazzHR</button>
+          <button class="btn btn-primary" id="add-btn" disabled>Add to SCOUT</button>
 
           <!-- Replaces Add when this LinkedIn profile is already on the selected
                job in SCOUT: writes only the new fit score to that candidate. -->
@@ -171,8 +169,8 @@
             Still want to add
           </button>
 
-          <a class="btn btn-jazzhr" id="jazzhr-btn" target="_blank" style="display:none">
-            View in JazzHR →
+          <a class="btn btn-view-scout" id="scout-btn" target="_blank" rel="noopener" style="display:none">
+            View in SCOUT →
           </a>
 
           <!-- Add progress/result, next to the buttons that triggered it — the
