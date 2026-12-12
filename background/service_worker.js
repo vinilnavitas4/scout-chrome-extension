@@ -343,14 +343,15 @@ const NO_CLEARANCE_RE = new RegExp(
   "gi");
 // A clearance someone else holds, or process knowledge ("screening cleared
 // candidates", "knowledge of clearance requirements") — mirrors backend _CLR_NOT_HELD_RE.
-// "hiring" only after "experience" & co., no "-ing" after "now/are/is/currently/we're":
+// "hiring" only after "experience" & co., no "-ing" after "now/are/is/currently/we're/
+// be/actively/also/still":
 // "We are hiring TS/SCI cleared candidates" stays a requirement.
 const CLR_TERM = String.raw`(?:cleared|clearable|(?:security\s+)?clear(?:ance|ence)s?)`;
 const RECRUIT_VERB = String.raw`(?:recruit|hir|sourc|screen|plac|staff|submitt?|interview|vett?)`;
 const CLR_NOT_HELD_RE = new RegExp(
   String.raw`(?:\b(?:experienced?|expertise|skilled|background|track\s+record)\s+(?:(?:in|with|of|at)\s+)?` +
   String.raw`${RECRUIT_VERB}ing` +
-  String.raw`|(?<!\bnow\s)(?<!\bare\s)(?<!\bis\s)(?<!\bcurrently\s)(?<!'re\s)` +
+  String.raw`|(?<!\bnow\s)(?<!\bare\s)(?<!\bis\s)(?<!\bcurrently\s)(?<!'re\s)(?<!\u2019re\s)(?<!\bbe\s)(?<!\bactively\s)(?<!\balso\s)(?<!\bstill\s)` +
   String.raw`\b(?:recruit|sourc|screen|plac|staff|submitt?|interview|vett?)ing` +
   String.raw`|\b${RECRUIT_VERB}ed)\b` +
   String.raw`[^.\n;]{0,80}?\b${CLR_TERM}[^.\n;]{0,40}?` +
@@ -1376,7 +1377,9 @@ function parseRequirements(description) {
   const required_certs = findCerts(needSection.length ? needSection : text);
 
   return { required_skills, preferred_skills, required_years, prominence,
-           required_clearance, jd_state, jd_remote, required_education, required_certs };
+           required_clearance, jd_state, jd_remote, required_education, required_certs,
+           // 0 = the job has no description at all — tells the "not scored" card why.
+           jd_chars: text.trim().length };
 }
 
 // ── Semantic skill matching via embeddings (offscreen model) ──────────────────
@@ -1645,7 +1648,8 @@ async function computeScore(requirements, jobTitle, candidate, resumeText = "") 
   );
 
   if (required_skills.length === 0) {
-    return { score: 50, label: "Fair Fit", rationale: "Could not extract skills from JD to score." };
+    return { score: 50, label: "Fair Fit", rationale: "Could not extract skills from JD to score.",
+             scorable: false };
   }
 
   // Embed every unique skill phrase (JD + candidate) in one batch, build text→vector map.
@@ -2198,6 +2202,19 @@ function scoreCacheKey(jd_id, scored, resume_text) {
   return `${jd_id}|${s.length}|${(h >>> 0).toString(36)}`;
 }
 
+// The JD gave nothing to score against: drop the placeholder 50 so it is never
+// shown, saved or ranked as a real fit, and say which case it is.
+function notScored(result, reqs, jd_id) {
+  debugLog(`[SCOUT] JD ${jd_id} not scored: no skills extracted | description chars: ${reqs?.jd_chars ?? "?"}`);
+  return {
+    ...result, score: null, label: "Not scored", categories: null, gates: null, auto_schedule: false,
+    scorable: false,
+    rationale: reqs?.jd_chars === 0
+      ? "This job has no description in SCOUT — add one to score against it."
+      : "No recognisable skills in this job description — nothing to score against.",
+  };
+}
+
 async function scoreUncached(jd_id, scored, resume_text) {
   // The JD's requirements are needed after the backend answers (location
   // repair) or instead of it (local fallback). Start fetching now, alongside
@@ -2208,6 +2225,10 @@ async function scoreUncached(jd_id, scored, resume_text) {
   // 1) Backend scoring (consistent across devices).
   const backend = await backendScore(jd_id, scored, resume_text);
   if (backend) {
+    if (backend.scorable === false) {
+      const reqs = (await getJobRequirements(jd_id).catch(() => null))?.requirements;
+      return { ...notScored(backend, reqs, jd_id), source: "backend" };
+    }
     // The backend's location detection is weaker than this worker's — fold the
     // bucket back in when we can resolve it locally.
     const repaired = sanitizeCategorySkills(
@@ -2224,6 +2245,7 @@ async function scoreUncached(jd_id, scored, resume_text) {
   // 2) Local fallback (per-device embeddings — may differ across browsers).
   const cached = await getJobRequirements(jd_id);
   const result = await computeScore(cached.requirements, cached.title, scored, resume_text);
+  if (result.scorable === false) return { ...notScored(result, cached.requirements, jd_id), source: "local" };
   debugLog("[SCOUT] score source: local | buckets:",
     (result.categories || []).map(c => `${c.key}=${c.active ? "on" : "off"}`).join(" "),
     "| jd_state:", cached.requirements.jd_state || "(none)",
@@ -2854,6 +2876,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const job = jobs[idx++];
             try {
               const r = await scoreCandidateForJd(job.id, candidate, resume_text);
+              if (r.score == null) continue;   // JD had nothing to score against — not a fit
               results.push({ id: job.id, title: job.title, client: job.client || "",
                              score: r.score, label: r.label, rationale: r.rationale });
             } catch (e) {

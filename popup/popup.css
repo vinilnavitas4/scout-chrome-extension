@@ -663,6 +663,7 @@ body {
 .score-circle.good      { color: var(--good); }
 .score-circle.fair      { color: var(--fair); }
 .score-circle.poor      { color: var(--poor); }
+.score-circle.none      { color: var(--text-3); }   /* JD had nothing to score against */
 
 .score-info { flex: 1; min-width: 0; }
 

@@ -1440,12 +1440,14 @@ function renderScore(data, updated = false) {
   const { score, label, rationale } = data;
   // "Updated Score" heading appears once a résumé has folded skills into the score.
   if (scoreHeading) scoreHeading.style.display = updated ? 'block' : 'none';
-  scoreNumber.textContent = score;
+  // null = the JD gave nothing to score against (service worker notScored).
+  const none = score == null;
+  scoreNumber.textContent = none ? '—' : score;
   scoreLabel.textContent = label;
   scoreRationale.textContent = rationale;
 
   scoreCircle.className = 'score-circle';
-  const tone = score >= 80 ? 'excellent' : score >= 65 ? 'good' : score >= 45 ? 'fair' : 'poor';
+  const tone = none ? 'none' : score >= 80 ? 'excellent' : score >= 65 ? 'good' : score >= 45 ? 'fair' : 'poor';
   scoreCircle.classList.add(tone);
   // Drives the conic-gradient progress ring in popup.css.
   scoreCircle.style.setProperty('--pct', Math.max(0, Math.min(100, Number(score) || 0)));
